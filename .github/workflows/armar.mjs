@@ -20,7 +20,7 @@ async function llamar(accion, extra = {}) {
   if (CLAVE) { h.apikey = CLAVE; h.authorization = 'Bearer ' + CLAVE; }
   const r = await fetch(URL_FUNCION, { method: 'POST', headers: h, body: JSON.stringify({ accion, trabajo: TRABAJO, token: TOKEN, ...extra }) });
   const d = await r.json().catch(() => ({}));
-  if (!d.ok && accion !== 'render_voz') throw new Error(d.motivo || `El gestor respondió ${r.status} a ${accion}`);
+  if (!d.ok && !['render_voz', 'render_stock', 'render_veo', 'render_veo_estado'].includes(accion)) throw new Error(d.motivo || `El gestor respondió ${r.status} a ${accion}`);
   return d;
 }
 function correr(cmd, args) {
@@ -142,6 +142,35 @@ async function principal() {
   if (!FUENTE) throw new Error('No está la fuente DejaVu Sans (fonts-dejavu-core).');
   log('Tomando el pedido…');
   const { receta, subida } = await llamar('render_tomar');
+  // Videos sin grabar: las escenas sin clip se llenan con stock gratis (Pexels) o con video hecho por IA (Veo).
+  const extras = [];
+  const sinClip = receta.escenas.filter((e) => !e.archivo);
+  if (receta.origen === 'stock') {
+    for (let i = 0; i < sinClip.length; i++) {
+      const e = sinClip[i];
+      log(`Buscando video de stock: ${e.buscar}…`);
+      const r = await llamar('render_stock', { consulta: e.buscar, n: i });
+      if (r.ok) e.archivo = { url: r.url, tipo: r.tipo }; else if (!avisos.some((x) => x.startsWith('Stock'))) avisos.push('Stock: ' + (r.motivo || 'sin resultados') + ' Esa escena quedó con fondo de color.');
+    }
+  } else if (receta.origen === 'ia') {
+    // Se piden todas las escenas a la vez y se espera a que Google las termine (cada una tarda 1 a 3 minutos).
+    const ops = [];
+    for (const e of sinClip) {
+      log(`Pidiendo escena con IA: ${(e.prompt || '').slice(0, 60)}…`);
+      const r = await llamar('render_veo', { prompt: e.prompt, segundos: e.seg });
+      if (r.ok) ops.push({ e, op: r.operacion }); else if (!avisos.some((x) => x.startsWith('IA'))) avisos.push('IA: ' + (r.motivo || 'no respondió') + ' Esa escena quedó con fondo de color.');
+    }
+    const hasta = Date.now() + 12 * 60e3;
+    while (ops.some((o) => !o.listo) && Date.now() < hasta) {
+      await new Promise((ok) => setTimeout(ok, Number(process.env.VEO_ESPERA_MS || 10000)));
+      for (const o of ops.filter((x) => !x.listo)) {
+        const r = await llamar('render_veo_estado', { operacion: o.op });
+        if (r.ok && r.listo) { o.listo = true; o.e.archivo = { url: r.url, tipo: r.tipo }; if (r.ruta) extras.push(r.ruta); }
+        else if (!r.ok) { o.listo = true; if (!avisos.some((x) => x.startsWith('IA'))) avisos.push('IA: ' + (r.motivo || 'falló') + ' Esa escena quedó con fondo de color.'); }
+      }
+    }
+    if (ops.some((o) => !o.listo)) avisos.push('IA: alguna escena tardó demasiado y quedó con fondo de color.');
+  }
   // Archivos: cada clip o foto una sola vez.
   const archivos = new Map();
   let k = 0;
@@ -184,7 +213,7 @@ async function principal() {
   log(`Subiendo (${(tam / 1048576).toFixed(1)} MB, ${dur.toFixed(1)} s)…`);
   const r = await fetch(subida.url, { method: 'PUT', headers: { 'content-type': 'video/mp4', 'x-upsert': 'true' }, body: fs.readFileSync(final) });
   if (!r.ok) throw new Error(`No se pudo subir el video al gestor (${r.status}).`);
-  await llamar('render_fin', { ok: true, tam, duracion: Math.round(dur * 10) / 10, avisos });
+  await llamar('render_fin', { ok: true, tam, duracion: Math.round(dur * 10) / 10, avisos, extras });
   log('Listo.');
 }
 
