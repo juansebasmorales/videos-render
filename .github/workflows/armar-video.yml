@@ -1,0 +1,50 @@
+# Arma los videos del Gestor de Órdenes (Videos para redes → "Armar el video").
+# Lo arranca el gestor; no hay que tocar nada aquí. Usa los minutos gratis de GitHub Actions.
+name: Armar video
+run-name: Armar video ${{ inputs.trabajo }}
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Función "videos" del gestor
+        required: true
+      trabajo:
+        description: Número del pedido
+        required: true
+      token:
+        description: Token de un solo uso del pedido
+        required: true
+      clave:
+        description: Clave pública de Supabase
+        required: false
+        default: ''
+permissions:
+  contents: read
+jobs:
+  armar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      URL_FUNCION: ${{ inputs.url }}
+      TRABAJO: ${{ inputs.trabajo }}
+      TOKEN: ${{ inputs.token }}
+      CLAVE: ${{ inputs.clave }}
+    steps:
+      - name: Ocultar el token en los registros
+        run: echo "::add-mask::$TOKEN"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Instalar FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core > /dev/null
+      - name: Armar el video
+        run: node armar.mjs
+      - name: Avisar al gestor si algo falló
+        if: failure()
+        run: |
+          H=(-H "content-type: application/json")
+          if [ -n "$CLAVE" ]; then H+=(-H "apikey: $CLAVE" -H "authorization: Bearer $CLAVE"); fi
+          curl -s -X POST "$URL_FUNCION" "${H[@]}" -d "{\"accion\":\"render_fin\",\"trabajo\":\"$TRABAJO\",\"token\":\"$TOKEN\",\"ok\":false,\"error\":\"Falló en GitHub antes de terminar. Revise la pestaña Actions del repositorio videos-render.\"}" || true
