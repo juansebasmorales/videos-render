@@ -56,26 +56,67 @@ function renglones(t, max, maxLineas) {
   return l;
 }
 let nArchivo = 0;
-// Un drawtext por renglón (centrados). enable: entre qué segundos se ve.
-function textos(lineas, { tam, y, caja = 'black@0.55', enable }) {
+// Un drawtext por renglón (centrados). enable: entre qué segundos se ve. borde: letra blanca con contorno negro (sin caja).
+function textos(lineas, { tam, y, caja = 'black@0.55', enable, borde = 0 }) {
   return lineas.map((ln, i) => {
     const f = path.join(dir, `t${nArchivo++}.txt`);
     fs.writeFileSync(f, ln);
-    return `drawtext=fontfile=${FUENTE}:textfile=${f}:expansion=none:fontcolor=white:fontsize=${tam}:box=1:boxcolor=${caja}:boxborderw=18:` +
-      `x=(w-text_w)/2:y=${y}+${i}*${Math.round(tam * 1.45)}` + (enable ? `:enable='${enable}'` : '');
+    return `drawtext=fontfile=${FUENTE}:textfile=${f}:expansion=none:fontcolor=white:fontsize=${tam}:` +
+      (borde ? `borderw=${borde}:bordercolor=black@0.95:shadowcolor=black@0.5:shadowx=3:shadowy=3:` : `box=1:boxcolor=${caja}:boxborderw=18:`) +
+      `x=(w-text_w)/2:y=${y}+${i}*${Math.round(tam * 1.32)}` + (enable ? `:enable='${enable}'` : '');
   });
 }
-// Subtítulos: la voz partida en trozos de pocas palabras, cada uno el tiempo que le toca.
-function subtitulos(texto, desde, dur) {
-  const palabras = limpio(texto).split(' ').filter(Boolean);
-  if (!palabras.length) return [];
+// Dónde habla la voz: los silencios del audio (ffmpeg silencedetect) → tramos con voz [[desde, hasta], …].
+async function tramosVoz(f, dur) {
+  const sil = [];
+  try {
+    await new Promise((ok) => {
+      const p = spawn('ffmpeg', ['-hide_banner', '-i', f, '-af', 'silencedetect=n=-33dB:d=0.18', '-f', 'null', '-'], { stdio: ['ignore', 'ignore', 'pipe'] });
+      let e = ''; p.stderr.on('data', (d) => (e += d)); p.on('close', () => {
+        let a = null;
+        for (const m of e.matchAll(/silence_(start|end): ([\d.]+)/g)) { if (m[1] === 'start') a = Number(m[2]); else if (a != null) { sil.push([a, Number(m[2])]); a = null; } }
+        if (a != null) sil.push([a, dur]);
+        ok();
+      }); p.on('error', ok);
+    });
+  } catch (_e) { /* sin tramos */ }
+  const tramos = []; let t = 0;
+  for (const [a, b] of sil) { if (a - t > 0.08) tramos.push([t, a]); t = b; }
+  if (dur - t > 0.08) tramos.push([t, dur]);
+  return tramos.length ? tramos : [[0, dur]];
+}
+// Subtítulos estilo Reels: trozos de 2 a 4 palabras (cortando en comas y puntos), letra grande con contorno, y al ritmo
+// de la voz: el tiempo se reparte solo donde se habla y cada frase se ajusta a las pausas que hace la voz.
+async function subtitulos(texto, desde, dur, archivoVoz) {
+  const limpioT = limpio(texto);
+  if (!limpioT) return [];
+  const frases = limpioT.split(/(?<=[.,;:!?…])\s+/).filter(Boolean);
   const trozos = [];
-  for (let i = 0; i < palabras.length; i += 7) trozos.push(palabras.slice(i, i + 7).join(' '));
-  const total = trozos.reduce((t, x) => t + x.length, 0);
-  let t = desde;
-  return trozos.flatMap((x) => {
-    const d = (dur * x.length) / total, a = t; t += d;
-    return textos(renglones(x, 26, 2), { tam: 50, y: 'h*0.72', caja: 'black@0.6', enable: `between(t,${a.toFixed(2)},${(t - 0.05).toFixed(2)})` });
+  for (const fr of frases) {
+    const pal = fr.split(' ').filter(Boolean);
+    let act = [];
+    for (const p of pal) {
+      if (act.length && (act.length >= 4 || (act.join(' ') + ' ' + p).length > 22)) { trozos.push(act.join(' ')); act = []; }
+      act.push(p);
+    }
+    if (act.length) {
+      // Un trozo final de una sola palabra corta se pega al anterior de la misma frase.
+      if (act.length === 1 && act[0].length < 6 && trozos.length && pal.length > 1 && (trozos[trozos.length - 1] + ' ' + act[0]).length <= 28) trozos[trozos.length - 1] += ' ' + act[0];
+      else trozos.push(act.join(' '));
+    }
+  }
+  const tramos = archivoVoz ? await tramosVoz(archivoVoz, dur) : [[0, dur]];
+  const habla = tramos.reduce((x, [a, b]) => x + (b - a), 0) || dur;
+  // Tiempo "hablado" → segundo real (saltando los silencios).
+  const enReal = (h) => { let r = h; for (const [a, b] of tramos) { if (r <= b - a) return a + r; r -= b - a; } return tramos[tramos.length - 1][1]; };
+  const peso = (x) => x.replace(/[^\p{L}\p{N}]/gu, '').length + 2;
+  const total = trozos.reduce((x, y) => x + peso(y), 0);
+  let h = 0;
+  const marcas = trozos.map((x) => { const a = enReal(h); h += (habla * peso(x)) / total; return [a, enReal(h)]; });
+  // Cada trozo se ve desde que empieza hasta que empieza el siguiente (sin parpadeos en las pausas cortas).
+  return trozos.flatMap((x, k) => {
+    const a = desde + marcas[k][0], b = desde + (k + 1 < marcas.length ? marcas[k + 1][0] : marcas[k][1] + 0.3);
+    return textos(renglones(x, 22, 2), { tam: 68, y: 'h*0.70', borde: 6, enable: `between(t,${a.toFixed(2)},${(b - 0.02).toFixed(2)})` });
   });
 }
 async function voz(texto, n) {
@@ -115,11 +156,11 @@ async function toma(e, i, receta, archivos, logo) {
   }
   const iClip = 0;
   let cadena = vis.length > 1 ? `${vis.map((_c, j) => `[c${j}]`).join('')}concat=n=${vis.length}:v=1:a=0` : '[c0]null';
-  const dibujos = [...(e.texto ? textos(renglones(e.texto, 20, 3), { tam: 70, y: 'h*0.11', caja: receta.color.replace('#', '0x') + '@0.85' }) : []), ...(receta.subtitulos && e.voz ? subtitulos(e.voz, v ? 0.2 : 0, v ? v.dur : dur) : [])];
+  const dibujos = [...(e.texto ? textos(renglones(e.texto, 20, 3), { tam: 70, y: 'h*0.11', caja: receta.color.replace('#', '0x') + '@0.85' }) : []), ...(receta.subtitulos && e.voz ? await subtitulos(e.voz, v ? 0.2 : 0, v ? v.dur : dur, v ? v.f : null) : [])];
   if (dibujos.length) cadena += ',' + dibujos.join(',');
   fil.push(cadena + '[base]');
   let vid = '[base]';
-  if (logo) { ent.push('-loop', '1', '-i', logo); const il = n++; fil.push(`[${il}:v]scale=170:-1[lg]`, `${vid}[lg]overlay=W-w-36:48:shortest=1[conlogo]`); vid = '[conlogo]'; }
+  if (logo) { ent.push('-loop', '1', '-i', logo); const il = n++; fil.push(`[${il}:v]scale=150:-1,format=rgba,pad=iw+28:ih+28:14:14:color=white@0.9[lg]`, `${vid}[lg]overlay=W-w-36:44:shortest=1[conlogo]`); vid = '[conlogo]'; }
   // Audio: sonido original (más bajito si hay voz) o silencio, más la voz.
   const uno = vis.length === 1 && !/^image\//.test(vis[0].tipo) ? vis[0].a : null;
   if (uno && uno.audio && receta.audioOriginal) fil.push(`[${iClip}:a]atrim=0:${dur},asetpts=PTS-STARTPTS,volume=${v ? 0.25 : 1},${AUDIO}[ao]`);
@@ -130,23 +171,30 @@ async function toma(e, i, receta, archivos, logo) {
   await ffmpeg([...ent, '-filter_complex', fil.join(';'), '-map', vid, '-map', aud, '-t', String(dur), ...SALIDA, f]);
   return f;
 }
-// Cierre: fondo del color de la marca, logo, nombre y llamado a la acción (con voz si hay).
+// Cierre: tarjeta corta con el logo (sobre blanco, para que se vea con cualquier color), el nombre, el WhatsApp y la red.
+// El llamado a la acción y su voz solo van si la última escena no lo dijo ya (eso lo decide el gestor).
 async function cierre(receta, logo) {
   const c = receta.cierre || {};
-  if (!c.titulo && !c.texto && !logo) return null;
+  if (!c.titulo && !c.texto && !c.whatsapp && !logo) return null;
   const v = receta.voz && c.voz ? await voz(c.voz, 'cierre') : null;
-  const dur = Math.max(3.5, v ? v.dur + 0.6 : 0);
+  const dur = Math.max(c.texto ? 3.5 : 2.8, v ? v.dur + 0.6 : 0);
   const ent = ['-f', 'lavfi', '-t', String(dur), '-i', `color=c=${receta.color.replace('#', '0x')}:s=${ANCHO}x${ALTO}:r=${FPS}`];
   const fil = [];
   let n = 1, vid = '[0:v]';
-  if (logo) { ent.push('-loop', '1', '-i', logo); fil.push(`[${n++}:v]scale=520:-1[lg]`, `[0:v][lg]overlay=(W-w)/2:H*0.22:shortest=1[cl]`); vid = '[cl]'; }
-  const d = [...textos(renglones(c.titulo, 20, 2), { tam: 80, y: 'h*0.52', caja: 'black@0' }), ...textos(renglones(c.texto, 26, 4), { tam: 56, y: 'h*0.66', caja: 'black@0.35' })];
-  fil.push(`${vid}format=yuv420p${d.length ? ',' + d.join(',') : ''}[v]`);
+  if (logo) { ent.push('-loop', '1', '-i', logo); fil.push(`[${n++}:v]scale=440:-1,format=rgba,pad=iw+90:ih+90:45:45:color=white[lg]`, `[0:v][lg]overlay=(W-w)/2:H*0.17:shortest=1[cl]`); vid = '[cl]'; }
+  const d = [
+    ...textos(renglones(c.titulo, 20, 2), { tam: 84, y: 'h*0.50', borde: 4 }),
+    ...(c.whatsapp ? textos([limpio(c.whatsapp)], { tam: 66, y: 'h*0.62', caja: 'black@0.35' }) : []),
+    ...(c.red ? textos([limpio(c.red)], { tam: 52, y: 'h*0.69', borde: 3 }) : []),
+    ...(c.texto ? textos(renglones(c.texto, 26, 3), { tam: 50, y: 'h*0.77', caja: 'black@0.3' }) : []),
+  ];
+  // Entra con un fundido corto.
+  fil.push(`${vid}format=yuv420p${d.length ? ',' + d.join(',') : ''},fade=t=in:st=0:d=0.35[v]`);
   ent.push('-f', 'lavfi', '-t', String(dur), '-i', 'anullsrc=r=44100:cl=stereo'); fil.push(`[${n++}:a]${AUDIO}[ao]`);
   let aud = '[ao]';
   if (v) { ent.push('-i', v.f); fil.push(`[${n++}:a]adelay=300|300,${AUDIO},apad[av]`, `[ao][av]amix=inputs=2:duration=first:normalize=0[amez]`); aud = '[amez]'; }
   const f = path.join(dir, 'zz-cierre.mp4');
-  await ffmpeg([...ent, '-filter_complex', fil.join(';'), '-map', vid === '[0:v]' ? '[v]' : '[v]', '-map', aud, '-t', String(dur), ...SALIDA, f]);
+  await ffmpeg([...ent, '-filter_complex', fil.join(';'), '-map', '[v]', '-map', aud, '-t', String(dur), ...SALIDA, f]);
   return f;
 }
 
