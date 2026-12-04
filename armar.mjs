@@ -90,26 +90,39 @@ const SALIDA = ['-r', String(FPS), '-c:v', 'libx264', '-preset', 'veryfast', '-c
 const AJUSTE = `scale=${ANCHO}:${ALTO}:force_original_aspect_ratio=increase,crop=${ANCHO}:${ALTO},setsar=1`;
 const AUDIO = 'aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo';
 
-// Una toma: el clip (o la foto con un acercamiento suave), sus textos, la voz y el sonido original.
+// Una toma: sus imágenes (uno o varios clips/fotos cortos, ritmo de Reel; las fotos con un acercamiento suave),
+// sus textos, la voz y el sonido original.
 async function toma(e, i, receta, archivos, logo) {
   const v = receta.voz && e.voz ? await voz(e.voz, i) : null;
   const dur = Math.min(40, Math.max(e.seg, v ? v.dur + 0.5 : 0));
-  const a = e.archivo ? archivos.get(e.archivo.url) : null;
+  const vis = (e.clips && e.clips.length ? e.clips : e.archivo ? [e.archivo] : []).map((c) => ({ ...c, a: archivos.get(c.url) })).filter((c) => c.a);
   const ent = [], fil = [];
   let n = 0;
-  const foto = a && /^image\//.test(e.archivo.tipo);
-  if (!a) ent.push('-f', 'lavfi', '-t', String(dur), '-i', `color=c=${receta.color.replace('#', '0x')}:s=${ANCHO}x${ALTO}:r=${FPS}`);
-  else if (foto) ent.push('-loop', '1', '-framerate', String(FPS), '-t', String(dur), '-i', a.f);
-  else ent.push('-stream_loop', '-1', '-t', String(dur), '-i', a.f);
-  const iClip = n++;
-  let cadena = `[${iClip}:v]${AJUSTE}` + (foto ? `,zoompan=z='min(1+0.0012*on,1.15)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${ANCHO}x${ALTO}:fps=${FPS}` : '') + `,fps=${FPS},format=yuv420p`;
-  const dibujos = [...(e.texto ? textos(renglones(e.texto, 20, 3), { tam: 70, y: 'h*0.11' }) : []), ...(receta.subtitulos && e.voz ? subtitulos(e.voz, v ? 0.2 : 0, v ? v.dur : dur) : [])];
+  const parte = vis.length ? dur / vis.length : dur;
+  if (!vis.length) {
+    ent.push('-f', 'lavfi', '-t', String(dur), '-i', `color=c=${receta.color.replace('#', '0x')}:s=${ANCHO}x${ALTO}:r=${FPS}`);
+    fil.push(`[0:v]format=yuv420p[c0]`); n = 1;
+  } else {
+    vis.forEach((c, j) => {
+      const foto = /^image\//.test(c.tipo);
+      if (foto) ent.push('-loop', '1', '-framerate', String(FPS), '-t', parte.toFixed(3), '-i', c.a.f);
+      else ent.push('-stream_loop', '-1', '-t', parte.toFixed(3), '-i', c.a.f);
+      // Fotos: se acercan o se alejan despacio (alternando) para que no queden quietas.
+      const zoom = foto ? (j % 2 === 0 ? `,zoompan=z='min(1+0.0012*on,1.15)'` : `,zoompan=z='max(1.15-0.0012*on,1)'`) + `:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${ANCHO}x${ALTO}:fps=${FPS}` : '';
+      fil.push(`[${j}:v]${AJUSTE}${zoom},fps=${FPS},format=yuv420p,trim=duration=${parte.toFixed(3)},setpts=PTS-STARTPTS[c${j}]`);
+    });
+    n = vis.length;
+  }
+  const iClip = 0;
+  let cadena = vis.length > 1 ? `${vis.map((_c, j) => `[c${j}]`).join('')}concat=n=${vis.length}:v=1:a=0` : '[c0]null';
+  const dibujos = [...(e.texto ? textos(renglones(e.texto, 20, 3), { tam: 70, y: 'h*0.11', caja: receta.color.replace('#', '0x') + '@0.85' }) : []), ...(receta.subtitulos && e.voz ? subtitulos(e.voz, v ? 0.2 : 0, v ? v.dur : dur) : [])];
   if (dibujos.length) cadena += ',' + dibujos.join(',');
   fil.push(cadena + '[base]');
   let vid = '[base]';
   if (logo) { ent.push('-loop', '1', '-i', logo); const il = n++; fil.push(`[${il}:v]scale=170:-1[lg]`, `${vid}[lg]overlay=W-w-36:48:shortest=1[conlogo]`); vid = '[conlogo]'; }
   // Audio: sonido original (más bajito si hay voz) o silencio, más la voz.
-  if (a && !foto && a.audio && receta.audioOriginal) fil.push(`[${iClip}:a]atrim=0:${dur},asetpts=PTS-STARTPTS,volume=${v ? 0.25 : 1},${AUDIO}[ao]`);
+  const uno = vis.length === 1 && !/^image\//.test(vis[0].tipo) ? vis[0].a : null;
+  if (uno && uno.audio && receta.audioOriginal) fil.push(`[${iClip}:a]atrim=0:${dur},asetpts=PTS-STARTPTS,volume=${v ? 0.25 : 1},${AUDIO}[ao]`);
   else { ent.push('-f', 'lavfi', '-t', String(dur), '-i', 'anullsrc=r=44100:cl=stereo'); fil.push(`[${n++}:a]${AUDIO}[ao]`); }
   let aud = '[ao]';
   if (v) { ent.push('-i', v.f); fil.push(`[${n++}:a]adelay=200|200,${AUDIO},apad[av]`, `[ao][av]amix=inputs=2:duration=first:normalize=0[amez]`); aud = '[amez]'; }
@@ -146,8 +159,10 @@ async function principal() {
   const extras = [];
   const sinClip = receta.escenas.filter((e) => !e.archivo);
   if (receta.origen === 'stock') {
+    // El gestor ya eligió las tomas de stock (la IA miró las miniaturas). Solo si a alguna escena no le tocó nada, se busca aquí.
     for (let i = 0; i < sinClip.length; i++) {
       const e = sinClip[i];
+      if (e.clips && e.clips.length) continue;
       log(`Buscando video de stock: ${e.buscar}…`);
       const r = await llamar('render_stock', { consulta: e.buscar, n: i });
       if (r.ok) e.archivo = { url: r.url, tipo: r.tipo }; else if (!avisos.some((x) => x.startsWith('Stock'))) avisos.push('Stock: ' + (r.motivo || 'sin resultados') + ' Esa escena quedó con fondo de color.');
@@ -175,9 +190,17 @@ async function principal() {
   const archivos = new Map();
   let k = 0;
   for (const e of receta.escenas) {
-    if (!e.archivo || archivos.has(e.archivo.url)) continue;
-    const f = await bajar(e.archivo.url, `clip${k++}${/^image\//.test(e.archivo.tipo) ? '.img' : '.vid'}`);
-    archivos.set(e.archivo.url, { f, ...(/^image\//.test(e.archivo.tipo) ? { audio: false } : await sonda(f)) });
+    for (const c of (e.clips && e.clips.length ? e.clips : e.archivo ? [e.archivo] : [])) {
+      if (archivos.has(c.url)) continue;
+      try {
+        const f = await bajar(c.url, `clip${k++}${/^image\//.test(c.tipo) ? '.img' : '.vid'}`);
+        archivos.set(c.url, { f, ...(/^image\//.test(c.tipo) ? { audio: false } : await sonda(f)) });
+      } catch (err) {
+        // Un clip de stock que no se pudo bajar no tumba el video: esa toma usa los demás.
+        if (!e.clips || !e.clips.length) throw err;
+        log('No se pudo bajar un clip de stock; se usan los demás.');
+      }
+    }
   }
   let logo = '';
   if (receta.logo) {
