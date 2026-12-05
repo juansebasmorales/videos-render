@@ -21,9 +21,24 @@ export const POSES = ['saluda', 'senala', 'repara', 'celebra', 'preocupado', 'ni
 const PIEZAS_FUERA = new Set(['pantalla', 'teclado']); // del portátil: se ven por fuera
 
 const corto = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+// La IA a veces escribe "Portátil", "laptop", "señala"…: se pasa a la palabra que entiende el dibujo.
+const clave = (x) => String(x ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().replace(/[\s-]+/g, '_');
+const SINONIMOS = {
+  equipo: { laptop: 'portatil', notebook: 'portatil', computador_portatil: 'portatil', computadora_portatil: 'portatil', macbook: 'portatil',
+    computador: 'pc', computadora: 'pc', escritorio: 'pc', pc_de_escritorio: 'pc', torre: 'pc', ordenador: 'pc', desktop: 'pc', all_in_one: 'pc',
+    impresoras: 'impresora', printer: 'impresora', multifuncional: 'impresora', playstation: 'consola', ps4: 'consola', ps5: 'consola', xbox: 'consola', videojuego: 'consola', consola_de_videojuegos: 'consola' },
+  pieza: { pasta_termica: 'pasta', ventilador_cpu: 'ventilador', fan: 'ventilador', memoria: 'ram', memoria_ram: 'ram', ssd: 'disco', disco_duro: 'disco', hdd: 'disco',
+    pila: 'bateria', board: 'placa', board_madre: 'placa', placa_madre: 'placa', motherboard: 'placa', tarjeta_madre: 'placa', tarjeta_grafica: 'grafica', gpu: 'grafica',
+    fuente_de_poder: 'fuente', cartucho: 'tinta', cartuchos: 'tinta', disipador_de_calor: 'disipador', carcasa: 'tapa', tapa_inferior: 'tapa', mando: 'control' },
+  plantilla: { presentacion: 'presenta', por_dentro_del_equipo: 'por_dentro', pasos: 'paso', antes_y_despues: 'antes_despues', datos: 'dato', celebracion: 'celebra' },
+  mascota: { senalar: 'senala', saludar: 'saluda', reparar: 'repara', celebrar: 'celebra', preocupada: 'preocupado', sin_mascota: 'ninguna', no: 'ninguna' },
+};
 // Deja una escena con valores válidos (lo que no cuadre se reemplaza por algo sensato según su posición en el video).
 export function normalizarAnim(a, i = 0, n = 1, texto = '') {
-  a = a && typeof a === 'object' ? a : {};
+  a = a && typeof a === 'object' ? { ...a } : {};
+  for (const k of ['equipo', 'plantilla', 'pieza', 'accion', 'mascota']) a[k] = clave(a[k]);
+  a.equipo = SINONIMOS.equipo[a.equipo] || a.equipo; a.pieza = SINONIMOS.pieza[a.pieza] || a.pieza;
+  a.plantilla = SINONIMOS.plantilla[a.plantilla] || a.plantilla; a.mascota = SINONIMOS.mascota[a.mascota] || a.mascota;
   const equipo = EQUIPOS[a.equipo] ? a.equipo : 'portatil';
   let plantilla = PLANTILLAS.includes(a.plantilla) ? a.plantilla : (i === 0 ? 'problema' : i === n - 1 ? 'celebra' : 'por_dentro');
   const pieza = EQUIPOS[equipo].includes(a.pieza) ? a.pieza : (equipo === 'impresora' ? 'cabezal' : 'ventilador');
@@ -445,7 +460,7 @@ window.render = function (t, medir) {
     cam = { yaw: -0.1 + Math.sin(t * 0.5) * 0.04, pitch: lerp(-0.6, -0.92, k), dist: lerp(tam * 1.05, tam * acerca, k), tx: lerp(0, foco[0] * 0.7, k), ty: lerp(3, foco[1] * 0.5 + 1.5, k), tz: lerp(0, foco[2] * 0.7, k), f: 1500, cx: 540, oy: 960 };
     cam.f *= AJ.f; cam.cx += AJ.dx || 0; cam.oy += AJ.dy || 0;
     const p = proj([0, 0.02, 0]); ctx.save(); ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.beginPath(); ctx.ellipse(p[0], p[1], 600 * cam.f / 1500 * 60 / cam.dist, 200 * cam.f / 1500 * 60 / cam.dist, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
-    const A = ({ portatil: dentroPortatil, pc: dentroPC, impresora: dentroImpresora, consola: dentroConsola })[a.equipo](est, t);
+    const A = (({ portatil: dentroPortatil, pc: dentroPC, impresora: dentroImpresora, consola: dentroConsola })[a.equipo] || dentroPortatil)(est, t);
     if (est.polvo > 0.02 && est.dePolvo === 'pieza') polvo(est, foco[0], foco[1] + 0.4, foco[2], a.pieza === 'control' ? 1.4 : 2.6);
     pintar();
     if (!medir) {
@@ -464,7 +479,7 @@ window.render = function (t, medir) {
     const xe = sinEquipo ? 60 : conMascota ? 6.5 : 0;
     const xm = sinEquipo ? -9 : -6.5;
     if (!sinEquipo) sombra(xe, 0, 1.1); if (conMascota) sombra(xm, 0, 0.8);
-    const fuera = ({ portatil: fueraPortatil, pc: fueraPC, impresora: fueraImpresora, consola: fueraConsola })[a.equipo];
+    const fuera = ({ portatil: fueraPortatil, pc: fueraPC, impresora: fueraImpresora, consola: fueraConsola })[a.equipo] || fueraPortatil;
     const ancla = sinEquipo ? [xe, 4, 0] : fuera(xe, { estado, resaltar: a.pieza, mover: () => ({ ty: 0 }) }, t);
     // humo o destellos
     if (estado === 'falla' && !MIDIENDO) for (let i = 0; i < 12; i++) { const f = (t * 0.55 + rnd(i)) % 1, q = 0.6 + f * 1.5; caja(xe + (rnd(i + 3) - 0.5) * 5, ancla[1] + f * 12, (rnd(i + 7) - 0.5) * 3, q, q, q, f < 0.25 ? '#ff7a3d' : '#9aa0ab', MUNDO, (1 - f) * 0.8); }
@@ -490,7 +505,7 @@ window.render = function (t, medir) {
   if (medir) return;
   const [l1, l2] = partir(a.titulo);
   if (a.plantilla !== 'dato') s += '<div class="titulo">' + linea(l1, (t - 0.1) / 0.45) + (l2 ? linea(l2, (t - 0.35) / 0.45, 'am') : '') + '</div>';
-  else s += '<div class="titulo" style="top:170px">' + linea(l1 + ' ' + l2, (t - 0.1) / 0.45, 'am') + '</div>';
+  else s += '<div class="titulo" style="top:200px">' + linea(l1 + ' ' + l2, (t - 0.1) / 0.45, 'am') + '</div>';
   capa.innerHTML = s;
 };
 `;
@@ -543,7 +558,7 @@ export function cerrarNavegador() {
 // Filma una escena (dur segundos) a un mp4 1080×1920 sin sonido. Devuelve la revisión automática de la escena.
 export async function filmarEscena({ anim, dur, colores, salida, fps = 30, letraDir, ffmpeg = 'ffmpeg', extra = {} }) {
   const n = await abrirNavegador(htmlAnimado(letraDir));
-  const revision = await n.evalua(`configurar(${JSON.stringify({ anim: { ...anim, ...extra }, dur, colores })})`);
+  const revision = await n.evalua(`configurar(${JSON.stringify({ anim: normalizarAnim({ ...anim, ...extra }), dur, colores })})`);
   const tmp = salida.replace(/\.mp4$/, '.tmp.mp4');
   const ff = spawn(ffmpeg, ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(fps), '-c:v', 'mjpeg', '-i', '-', '-c:v', 'libx264', '-crf', '19', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-r', String(fps), tmp], { stdio: ['pipe', 'ignore', 'pipe'] });
   let err = ''; ff.stderr.on('data', (d) => { err += d; });
@@ -563,7 +578,7 @@ export async function filmarEscena({ anim, dur, colores, salida, fps = 30, letra
 // Una foto de un momento de la escena (para la revisión con IA).
 export async function fotoEscena({ anim, dur, colores, t, letraDir, extra = {} }) {
   const n = await abrirNavegador(htmlAnimado(letraDir));
-  await n.evalua(`configurar(${JSON.stringify({ anim: { ...anim, ...extra }, dur, colores })})`);
+  await n.evalua(`configurar(${JSON.stringify({ anim: normalizarAnim({ ...anim, ...extra }), dur, colores })})`);
   await n.evalua(`render(${t.toFixed(3)})`);
   const { data } = await n.cdp('Page.captureScreenshot', { format: 'jpeg', quality: 80 });
   return Buffer.from(data, 'base64');
