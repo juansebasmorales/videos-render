@@ -20,7 +20,8 @@ export const ACCIONES = ['mostrar', 'limpiar', 'cambiar', 'quitar', 'poner', 'ap
 export const POSES = ['saluda', 'senala', 'repara', 'celebra', 'preocupado', 'ninguna'];
 const PIEZAS_FUERA = new Set(['pantalla', 'teclado']); // del portátil: se ven por fuera
 
-const corto = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+// Acorta sin partir palabras ("temperatur" se veía cortado): corta en el último espacio antes del límite.
+const corto = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); if (t.length <= n) return t; const c = t.slice(0, n + 1); const k = c.lastIndexOf(' '); return (k > n * 0.5 ? c.slice(0, k) : t.slice(0, n)).replace(/[\s,;:.\-–—]+$/u, '').replace(/(\s+(de|del|la|el|los|las|y|o|con|para|a|al|en|por|que|tu|su|sus|tus|un|una|sin))+$/iu, '').trim(); };
 // La IA a veces escribe "Portátil", "laptop", "señala"…: se pasa a la palabra que entiende el dibujo.
 const clave = (x) => String(x ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().replace(/[\s-]+/g, '_');
 const SINONIMOS = {
@@ -49,7 +50,7 @@ export function normalizarAnim(a, i = 0, n = 1, texto = '') {
     plantilla, equipo, pieza,
     accion: ACCIONES.includes(a.accion) ? a.accion : (plantilla === 'paso' ? 'limpiar' : plantilla === 'problema' ? 'falla' : 'mostrar'),
     mascota: POSES.includes(a.mascota) ? a.mascota : ({ presenta: 'saluda', problema: 'preocupado', celebra: 'celebra', antes_despues: 'celebra', lista: 'senala', dato: 'senala' })[plantilla] || 'senala',
-    titulo: corto(a.titulo || texto, 60), etiqueta: corto(a.etiqueta, 28), sub: corto(a.sub, 34),
+    titulo: corto(a.titulo || texto, 60), etiqueta: corto(a.etiqueta, 30), sub: corto(a.sub, 44),
     paso: Math.max(1, Math.min(9, Number(a.paso) || 1)), total: Math.max(1, Math.min(9, Number(a.total) || 1)),
     items, valor: corto(a.valor, 10), antes: corto(a.antes, 10), despues: corto(a.despues, 10), medida: corto(a.medida, 18),
   };
@@ -82,8 +83,8 @@ html, body { margin: 0; background: #0b1020; overflow: hidden; }
 .cuadros { position: absolute; left: 0; right: 0; top: 186px; display: flex; justify-content: center; gap: 12px; }
 .cuadros i { width: 58px; height: 13px; border-radius: 7px; background: rgba(255,255,255,.2); display: block; }
 .cuadros i.on { background: #FFD400; }
-.eti { position: absolute; padding: 14px 26px; border-radius: 18px; background: #fff; color: #13183a; font-size: 40px; white-space: nowrap; box-shadow: 0 8px 0 rgba(0,0,0,.3); }
-.eti small { display: block; font-size: 27px; color: #4a5070; }
+.eti { position: absolute; padding: 14px 26px; border-radius: 18px; background: #fff; color: #13183a; font-size: 40px; max-width: 600px; width: max-content; text-align: center; line-height: 1.15; box-shadow: 0 8px 0 rgba(0,0,0,.3); }
+.eti small { display: block; font-size: 27px; color: #4a5070; margin-top: 4px; }
 .tarjeta { position: absolute; right: 56px; top: 560px; padding: 22px 28px; border-radius: 26px; background: rgba(10,14,32,.85); border: 3px solid rgba(255,255,255,.16); color: #fff; font-size: 30px; min-width: 230px; }
 .tarjeta b { display: block; font-size: 80px; line-height: 1.05; }
 .barra { height: 15px; border-radius: 8px; background: rgba(255,255,255,.14); margin-top: 12px; overflow: hidden; }
@@ -507,6 +508,11 @@ window.render = function (t, medir) {
   if (a.plantilla !== 'dato') s += '<div class="titulo">' + linea(l1, (t - 0.1) / 0.45) + (l2 ? linea(l2, (t - 0.35) / 0.45, 'am') : '') + '</div>';
   else s += '<div class="titulo" style="top:200px">' + linea(l1 + ' ' + l2, (t - 0.1) / 0.45, 'am') + '</div>';
   capa.innerHTML = s;
+  // Ninguna etiqueta se sale de la pantalla: si el texto es largo, parte en renglones (máx. 600 px) y se corre hacia adentro.
+  for (const el of capa.querySelectorAll('.eti')) {
+    const w = el.offsetWidth, h = el.offsetHeight, L = parseFloat(el.style.left), T0 = parseFloat(el.style.top);
+    el.style.left = clamp(L, 44 + w / 2, W - 44 - w / 2) + 'px'; el.style.top = clamp(T0, 330 + h / 2, H - 260 - h / 2) + 'px';
+  }
 };
 `;
 
