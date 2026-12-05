@@ -172,7 +172,7 @@ async function vozEdge(texto, n) {
   return null;
 }
 /* ---------- Whisper: el "oído" que dice en qué momento exacto se dice cada palabra ----------
-   faster-whisper (libre, MIT), modelo "base", en la CPU de GitHub. Se le da el guion como pista, así reconoce bien
+   faster-whisper (libre, MIT), modelo "small" (bueno en español), en la CPU de GitHub. Se le da el guion como pista, así reconoce bien
    las palabras; solo se usan sus tiempos (el texto de los subtítulos es siempre el del guion). Si no se puede instalar
    o falla, los tiempos se calculan con los silencios de la voz (como antes). */
 const PY_WHISPER = `import json, sys
@@ -181,7 +181,7 @@ from faster_whisper import WhisperModel
 crudo, salida, pista = sys.argv[1:4]
 # El audio llega ya decodificado (16 kHz, mono, float32): así no depende de la librería PyAV para leerlo.
 audio = np.fromfile(crudo, dtype=np.float32)
-m = WhisperModel("base", device="cpu", compute_type="int8")
+m = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=4)
 segs, _ = m.transcribe(audio, language="es", word_timestamps=True, initial_prompt=pista[:900], beam_size=5, condition_on_previous_text=False, vad_filter=False)
 pal = []
 for s in segs:
@@ -232,6 +232,7 @@ async function alinear(wav, texto, n) {
       await correr(py, [path.join(dir, 'whisper.py'), crudo, tj, texto.replace(/\s+/g, ' ')], 300000);
     }
     const pal = JSON.parse(fs.readFileSync(tj, 'utf8'));
+    if (py !== 'simulado') log(`Whisper oyó (${pal.length} palabras): ${pal.map((p) => p.t).join(' ').slice(0, 160)}…`);
     return Array.isArray(pal) && pal.length ? pal : null;
   } catch (e) { log('Whisper no pudo escuchar la voz:', e.message); return null; }
 }
@@ -243,6 +244,7 @@ async function alinear(wav, texto, n) {
    Respaldo: Microsoft Edge (si Google no responde o se acabó el cupo del día). */
 const vocesListas = new Map(); // escena (número o 'cierre') → { f, dur, palabras, dicho }
 let googleAgotada = ''; // motivo, si Google ya dijo que se acabó el cupo de hoy (no se le vuelve a pedir)
+let cortadaPorWhisper = false; // si los cortes entre escenas salieron de Whisper (si no, de las pausas)
 // Empareja las palabras del guion con las que oyó Whisper (alineación de secuencias, como un "diff"): tolera palabras
 // que Whisper no oyó, oyó distinto (números) o juntó. Las que no se emparejan toman el tiempo entre sus vecinas.
 // Devuelve { t: [{ a, b }] por palabra del guion, bien: cuántas se emparejaron }.
@@ -313,6 +315,7 @@ async function cortesVoz(dichos, palabras, wav, dur) {
     log(`Whisper reconoció ${bien} de ${tokens.length} palabras del guion.`);
     if (bien < tokens.length * 0.5 || marcas.some((m) => !m)) { log('Muy pocas para cortar por escenas; se corta por las pausas.'); marcas = null; }
   }
+  cortadaPorWhisper = !!marcas;
   const cortes = [];
   if (marcas) {
     for (let s = 0; s < N - 1; s++) {
@@ -372,6 +375,7 @@ async function prepararVoces() {
   const palabras = await alinear(todo.f, texto, 'todo');
   const tramos = await cortesVoz(con.map((x) => x.dicho), palabras, todo.f, todo.dur);
   if (!tramos) { log('No se pudo cortar la voz por escenas; se graba por escena.'); return; }
+  const porWhisper = !!palabras && cortadaPorWhisper;
   for (let s = 0; s < con.length; s++) {
     const [a, b] = tramos[s];
     const f = path.join(dir, `voz-${con[s].k}.wav`);
@@ -379,7 +383,7 @@ async function prepararVoces() {
     const pal = palabras ? palabras.filter((p) => p.a >= a - 0.02 && p.a < b).map((p) => ({ ...p, a: Math.max(0, p.a - a) })) : null;
     vocesListas.set(con[s].k, { f, dur: b - a, palabras: pal && pal.length ? pal : null, dicho: con[s].dicho });
   }
-  log(palabras ? 'Voz lista: una sola toma, alineada con Whisper (tiempo exacto de cada palabra).' : 'Voz lista: una sola toma, cortada por sus pausas.');
+  log(porWhisper ? 'Voz lista: una sola toma, alineada con Whisper (tiempo exacto de cada palabra).' : 'Voz lista: una sola toma, cortada por sus pausas.');
 }
 // La voz de una escena: la ya grabada; si no, Google para esa escena; si no, Edge (para que el video nunca quede mudo).
 async function voz(texto, n) {
