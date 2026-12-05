@@ -3,8 +3,8 @@
 // 2. Baja los clips y fotos y arma cada toma en vertical 1080x1920 (con su voz y el logo).
 // 3. Une las tomas con transiciones, pone títulos animados, subtítulos palabra por palabra, barra de progreso,
 //    la música (que baja sola cuando habla la voz) y el cierre con el logo; lo sube al gestor.
-// Voz: las voces naturales de Microsoft Edge en español de Colombia (gratis, sin clave, con el tiempo de cada palabra);
-// si no responden, la voz de Google Gemini del gestor. Variables: URL_FUNCION, TRABAJO, TOKEN y CLAVE (las pone
+// Voz: la de Google Gemini (la del gestor); si no responde, las voces de Microsoft Edge en español de Colombia
+// (gratis, sin clave) de respaldo. Variables: URL_FUNCION, TRABAJO, TOKEN y CLAVE (las pone
 // el flujo armar-video.yml). No guarda nada en el repositorio.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -108,8 +108,8 @@ async function prepararLetra() {
 }
 
 /* ---------- Voz ----------
-   Primero las voces de Microsoft Edge (es-CO: Salomé y Gonzalo): gratis, sin límite diario y con el tiempo exacto de
-   cada palabra (para los subtítulos). Se instalan solas (paquete libre edge-tts). Si fallan, la voz de Gemini. */
+   Principal: Google Gemini. Respaldo: voces de Microsoft Edge (es-CO: Salomé y Gonzalo), gratis, sin límite diario y
+   con el tiempo exacto de cada palabra. Se instalan solas (paquete libre edge-tts) solo si hacen falta. */
 const PY_EDGE = `import asyncio, json, sys
 import edge_tts
 async def main():
@@ -169,16 +169,21 @@ async function vozEdge(texto, n) {
   }
   return null;
 }
+// Primero la voz de Google Gemini (la más natural); si Google no responde o se acabó el cupo del día, la de Edge
+// (para que el video nunca quede sin voz).
 async function voz(texto, n) {
   const dicho = paraVoz(texto);
-  const e = await vozEdge(dicho, n);
-  if (e) return { ...e, dicho };
   const r = await llamar('render_voz', { texto: dicho });
-  if (!r.ok || !r.audio) { if (!avisos.length) avisos.push('Sin voz con IA: ' + (r.motivo || 'no respondió') + ' El video quedó con textos y subtítulos.'); return null; }
-  const pcm = path.join(dir, `voz${n}.pcm`), wav = path.join(dir, `voz${n}.wav`);
-  fs.writeFileSync(pcm, Buffer.from(r.audio, 'base64'));
-  await ffmpeg(['-f', 's16le', '-ar', '24000', '-ac', '1', '-i', pcm, wav]);
-  return { f: wav, dur: fs.statSync(pcm).size / 48000, palabras: null, dicho };
+  if (r.ok && r.audio) {
+    const pcm = path.join(dir, `voz${n}.pcm`), wav = path.join(dir, `voz${n}.wav`);
+    fs.writeFileSync(pcm, Buffer.from(r.audio, 'base64'));
+    await ffmpeg(['-f', 's16le', '-ar', '24000', '-ac', '1', '-i', pcm, wav]);
+    return { f: wav, dur: fs.statSync(pcm).size / 48000, palabras: null, dicho };
+  }
+  const e = await vozEdge(dicho, n);
+  if (e) { if (!avisos.some((x) => x.startsWith('Voz'))) avisos.push('Voz: Google no respondió (' + (r.motivo || 'sin respuesta') + '); en esas tomas se usó la voz de respaldo.'); return { ...e, dicho }; }
+  if (!avisos.some((x) => x.startsWith('Sin voz'))) avisos.push('Sin voz con IA: ' + (r.motivo || 'no respondió') + ' El video quedó con textos y subtítulos.');
+  return null;
 }
 
 /* ---------- Subtítulos palabra por palabra (ASS) ----------
