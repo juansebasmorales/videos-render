@@ -3,8 +3,9 @@
 // 2. Baja los clips y fotos y arma cada toma en vertical 1080x1920 (con su voz y el logo).
 // 3. Une las tomas con transiciones, pone títulos animados, subtítulos palabra por palabra, barra de progreso,
 //    la música (que baja sola cuando habla la voz) y el cierre con el logo; lo sube al gestor.
-// Voz: la de Google Gemini (la del gestor); si no responde, las voces de Microsoft Edge en español de Colombia
-// (gratis, sin clave) de respaldo. Variables: URL_FUNCION, TRABAJO, TOKEN y CLAVE (las pone
+// Voz: la de Google Gemini (la del gestor), todo el video en una sola grabación, y Whisper (gratis) para el tiempo
+// exacto de cada palabra; si Google no responde, las voces de Microsoft Edge en español de Colombia de respaldo.
+// Sonido: voz limpia y volumen parejo al estándar de las redes (−14 LUFS). Variables: URL_FUNCION, TRABAJO, TOKEN y CLAVE (las pone
 // el flujo armar-video.yml). No guarda nada en el repositorio.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -29,9 +30,10 @@ async function llamar(accion, extra = {}) {
   if (!d.ok && !['render_voz', 'render_stock', 'render_veo', 'render_veo_estado'].includes(accion)) throw new Error(d.motivo || `El gestor respondió ${r.status} a ${accion}`);
   return d;
 }
-function correr(cmd, args) {
+function correr(cmd, args, ms = 0) {
   return new Promise((ok, mal) => {
     const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    if (ms) setTimeout(() => { try { p.kill('SIGKILL'); } catch (_e) { /* ya terminó */ } }, ms).unref();
     let err = '', out = '';
     p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (err = (err + d).slice(-4000)));
     p.on('error', mal);
@@ -137,7 +139,7 @@ async function prepararEdge() {
   fs.writeFileSync(path.join(dir, 'voz_edge.py'), PY_EDGE);
   try { await correr('python3', ['-c', 'import edge_tts']); return (pythonEdge = 'python3'); } catch (_e) { /* se instala */ }
   try {
-    const venv = path.join(os.tmpdir(), 'venv-edge');
+    const venv = path.join(os.tmpdir(), 'venv-voz');
     if (!fs.existsSync(path.join(venv, 'bin', 'python'))) await correr('python3', ['-m', 'venv', venv]);
     await correr(path.join(venv, 'bin', 'pip'), ['install', '-q', '--disable-pip-version-check', 'edge-tts>=6.1,<9']);
     pythonEdge = path.join(venv, 'bin', 'python');
@@ -169,17 +171,161 @@ async function vozEdge(texto, n) {
   }
   return null;
 }
-// Primero la voz de Google Gemini (la más natural); si Google no responde o se acabó el cupo del día, la de Edge
-// (para que el video nunca quede sin voz).
-async function voz(texto, n) {
-  const dicho = paraVoz(texto);
-  const r = await llamar('render_voz', { texto: dicho });
-  if (r.ok && r.audio) {
-    const pcm = path.join(dir, `voz${n}.pcm`), wav = path.join(dir, `voz${n}.wav`);
-    fs.writeFileSync(pcm, Buffer.from(r.audio, 'base64'));
-    await ffmpeg(['-f', 's16le', '-ar', '24000', '-ac', '1', '-i', pcm, wav]);
-    return { f: wav, dur: fs.statSync(pcm).size / 48000, palabras: null, dicho };
+/* ---------- Whisper: el "oído" que dice en qué momento exacto se dice cada palabra ----------
+   faster-whisper (libre, MIT), modelo "base", en la CPU de GitHub. Se le da el guion como pista, así reconoce bien
+   las palabras; solo se usan sus tiempos (el texto de los subtítulos es siempre el del guion). Si no se puede instalar
+   o falla, los tiempos se calculan con los silencios de la voz (como antes). */
+const PY_WHISPER = `import json, sys
+from faster_whisper import WhisperModel
+audio, salida, pista = sys.argv[1:4]
+m = WhisperModel("base", device="cpu", compute_type="int8")
+segs, _ = m.transcribe(audio, language="es", word_timestamps=True, initial_prompt=pista[:900], beam_size=5, condition_on_previous_text=False, vad_filter=False)
+pal = []
+for s in segs:
+    for w in (s.words or []):
+        pal.append({"t": w.word.strip(), "a": round(w.start, 3), "d": round(max(0.04, w.end - w.start), 3)})
+json.dump(pal, open(salida, "w"), ensure_ascii=False)
+`;
+let pythonWhisper;
+async function prepararWhisper() {
+  if (pythonWhisper !== undefined) return pythonWhisper;
+  pythonWhisper = null;
+  if (process.env.WHISPER === 'no') return null;
+  if (process.env.WHISPER_SIM) return (pythonWhisper = 'simulado');
+  fs.writeFileSync(path.join(dir, 'whisper.py'), PY_WHISPER);
+  try {
+    const venv = path.join(os.tmpdir(), 'venv-voz');
+    if (!fs.existsSync(path.join(venv, 'bin', 'python'))) await correr('python3', ['-m', 'venv', venv]);
+    await correr(path.join(venv, 'bin', 'pip'), ['install', '-q', '--disable-pip-version-check', 'faster-whisper>=1.0,<2'], 240000);
+    pythonWhisper = path.join(venv, 'bin', 'python');
+  } catch (e) { log('No se pudo instalar Whisper; los subtítulos se reparten por los silencios de la voz.', e.message); }
+  return pythonWhisper;
+}
+// Tiempos de cada palabra de un audio de Google: [{ t, a, d }] o null.
+async function alinear(wav, texto, n) {
+  const py = await prepararWhisper();
+  if (!py) return null;
+  const tj = path.join(dir, `whisper-${n}.json`);
+  try {
+    if (py === 'simulado') {
+      if (process.env.WHISPER_SIM === 'falla') throw new Error('sin Whisper (prueba)');
+      // Pruebas: los mismos tiempos con que suena la voz simulada (0,06 s por letra y 0,6 s entre párrafos).
+      const pal = []; let t0 = 0;
+      for (const par of texto.split(/\n\n+/)) {
+        for (const m of par.matchAll(/\S+/g)) pal.push({ t: m[0], a: +(t0 + m.index * 0.06).toFixed(3), d: +(m[0].length * 0.06).toFixed(3) });
+        t0 += par.length * 0.06 + 0.6;
+      }
+      fs.writeFileSync(tj, JSON.stringify(pal));
+    } else await correr(py, [path.join(dir, 'whisper.py'), wav, tj, texto.replace(/\s+/g, ' ')], 300000);
+    const pal = JSON.parse(fs.readFileSync(tj, 'utf8'));
+    return Array.isArray(pal) && pal.length ? pal : null;
+  } catch (e) { log('Whisper no pudo escuchar la voz:', e.message); return null; }
+}
+
+/* ---------- La voz ----------
+   Principal: Google Gemini, TODO el video en una sola grabación (cada escena es un párrafo): suena como una sola
+   locución y gasta un solo audio del cupo gratis del día. Luego se corta por escenas donde termina cada una (con los
+   tiempos de Whisper o, si no hay, con las pausas entre párrafos). Si no se puede cortar bien, se pide por escena.
+   Respaldo: Microsoft Edge (si Google no responde o se acabó el cupo del día). */
+const vocesListas = new Map(); // escena (número o 'cierre') → { f, dur, palabras, dicho }
+let googleAgotada = ''; // motivo, si Google ya dijo que se acabó el cupo de hoy (no se le vuelve a pedir)
+// Dónde cortar la grabación entera entre escenas. Devuelve [[desde, hasta], …] por escena, o null si no cuadra.
+async function cortesVoz(dichos, palabras, wav, dur) {
+  const tramos = await tramosVoz(wav, dur);
+  const huecos = []; // silencios entre tramos con voz
+  for (let k = 1; k < tramos.length; k++) huecos.push([tramos[k - 1][1], tramos[k][0]]);
+  const N = dichos.length;
+  // Dónde empieza y termina cada escena según Whisper (si lo hay).
+  let marcas = null;
+  if (palabras) {
+    const plano = [];
+    dichos.forEach((d, s) => limpio(d).split(' ').forEach((t) => { const x = normal(t); if (x) plano.push({ s, x, a: null, b: null }); }));
+    let j = 0;
+    for (const f of plano) {
+      for (let k = j; k < Math.min(palabras.length, j + 6); k++) {
+        const p = normal(palabras[k].t);
+        if (p && (p === f.x || (p.length >= 3 && f.x.length >= 3 && (f.x.startsWith(p) || p.startsWith(f.x))))) { f.a = palabras[k].a; f.b = palabras[k].a + palabras[k].d; j = k + 1; break; }
+      }
+    }
+    const bien = plano.filter((f) => f.a != null).length;
+    marcas = dichos.map((_d, s) => { const m = plano.filter((f) => f.s === s && f.a != null); return m.length ? [m[0].a, m[m.length - 1].b] : null; });
+    if (bien < plano.length * 0.6 || marcas.some((m) => !m)) { log(`Whisper reconoció pocas palabras (${bien} de ${plano.length}); se corta por las pausas.`); marcas = null; }
   }
+  const cortes = [];
+  if (marcas) {
+    for (let s = 0; s < N - 1; s++) {
+      const fin = marcas[s][1], ini = marcas[s + 1][0];
+      if (ini < fin - 0.05) return null;
+      // El silencio más largo entre el final de una escena y el comienzo de la otra; si no hay, la mitad.
+      const h = huecos.filter(([a, b]) => b > fin - 0.15 && a < ini + 0.15).sort((x, y) => (y[1] - y[0]) - (x[1] - x[0]))[0];
+      cortes.push(h ? (h[0] + h[1]) / 2 : (fin + ini) / 2);
+    }
+  } else {
+    // Sin Whisper: cada corte va en la pausa más larga cerca de donde debería terminar la escena (según lo largo del texto).
+    const pesos = dichos.map((d) => limpio(d).length + 4), total = pesos.reduce((x, p) => x + p, 0);
+    const habla = tramos.reduce((x, [a, b]) => x + (b - a), 0) + 0.6 * (N - 1);
+    let acum = 0, desde = 0;
+    for (let s = 0; s < N - 1; s++) {
+      acum += pesos[s];
+      const esperado = tramos[0][0] + (habla * acum) / total;
+      const h = huecos.filter(([a, b]) => b - a >= 0.3 && a > desde + 0.3).sort((x, y) => Math.abs((x[0] + x[1]) / 2 - esperado) - Math.abs((y[0] + y[1]) / 2 - esperado))[0];
+      if (!h || Math.abs((h[0] + h[1]) / 2 - esperado) > Math.max(1.2, habla * 0.12)) return null;
+      cortes.push((h[0] + h[1]) / 2); desde = h[1];
+    }
+  }
+  // Cada escena: desde un poquito antes de que empiece a hablar hasta un poquito después de que termina.
+  const limites = [0, ...cortes, dur];
+  const res = [];
+  for (let s = 0; s < N; s++) {
+    const a0 = limites[s], b0 = limites[s + 1];
+    const dentro = tramos.filter(([a, b]) => b > a0 && a < b0);
+    if (!dentro.length) return null;
+    const a = Math.max(a0, dentro[0][0] - 0.06), b = Math.min(b0, dentro[dentro.length - 1][1] + 0.12);
+    if (b - a < 0.4) return null;
+    res.push([a, b]);
+  }
+  return res;
+}
+const pcmAWav = async (audio, nombre) => {
+  const pcm = path.join(dir, `${nombre}.pcm`), wav = path.join(dir, `${nombre}.wav`);
+  fs.writeFileSync(pcm, Buffer.from(audio, 'base64'));
+  await ffmpeg(['-f', 's16le', '-ar', '24000', '-ac', '1', '-i', pcm, wav]);
+  return { f: wav, dur: fs.statSync(pcm).size / 48000 };
+};
+async function prepararVoces() {
+  if (!receta.voz) return;
+  const items = receta.escenas.map((e, i) => ({ k: i, dicho: e.voz ? paraVoz(e.voz) : '' }));
+  const c = receta.cierre || {};
+  if (c.voz) items.push({ k: 'cierre', dicho: paraVoz(c.voz) });
+  const con = items.filter((x) => x.dicho);
+  if (con.length < 2) return;
+  const texto = con.map((x) => x.dicho).join('\n\n');
+  log('Grabando la voz de todo el video (una sola toma)…');
+  const r = await llamar('render_voz', { texto });
+  if (!(r.ok && r.audio)) { if (r.codigo === 'voz_dia') googleAgotada = r.motivo || 'se acabó el cupo de hoy'; log('La voz de Google no respondió:', r.motivo || ''); return; }
+  const todo = await pcmAWav(r.audio, 'voz-todo');
+  const palabras = await alinear(todo.f, texto, 'todo');
+  const tramos = await cortesVoz(con.map((x) => x.dicho), palabras, todo.f, todo.dur);
+  if (!tramos) { log('No se pudo cortar la voz por escenas; se graba por escena.'); return; }
+  for (let s = 0; s < con.length; s++) {
+    const [a, b] = tramos[s];
+    const f = path.join(dir, `voz-${con[s].k}.wav`);
+    await ffmpeg(['-i', todo.f, '-ss', a.toFixed(3), '-to', b.toFixed(3), f]);
+    const pal = palabras ? palabras.filter((p) => p.a >= a - 0.02 && p.a < b).map((p) => ({ ...p, a: Math.max(0, p.a - a) })) : null;
+    vocesListas.set(con[s].k, { f, dur: b - a, palabras: pal && pal.length ? pal : null, dicho: con[s].dicho });
+  }
+  log(palabras ? 'Voz lista: una sola toma, alineada con Whisper (tiempo exacto de cada palabra).' : 'Voz lista: una sola toma, cortada por sus pausas.');
+}
+// La voz de una escena: la ya grabada; si no, Google para esa escena; si no, Edge (para que el video nunca quede mudo).
+async function voz(texto, n) {
+  if (vocesListas.has(n)) return vocesListas.get(n);
+  const dicho = paraVoz(texto);
+  const r = googleAgotada ? { ok: false, motivo: googleAgotada } : await llamar('render_voz', { texto: dicho });
+  if (r.ok && r.audio) {
+    const w = await pcmAWav(r.audio, `voz${n}`);
+    return { ...w, palabras: await alinear(w.f, dicho, n), dicho };
+  }
+  if (r.codigo === 'voz_dia') googleAgotada = r.motivo || 'se acabó el cupo de hoy';
   const e = await vozEdge(dicho, n);
   if (e) { if (!avisos.some((x) => x.startsWith('Voz'))) avisos.push('Voz: Google no respondió (' + (r.motivo || 'sin respuesta') + '); en esas tomas se usó la voz de respaldo.'); return { ...e, dicho }; }
   if (!avisos.some((x) => x.startsWith('Sin voz'))) avisos.push('Sin voz con IA: ' + (r.motivo || 'no respondió') + ' El video quedó con textos y subtítulos.');
@@ -188,8 +334,8 @@ async function voz(texto, n) {
 
 /* ---------- Subtítulos palabra por palabra (ASS) ----------
    Trozos de 1 a 3 palabras (cortando en comas y puntos); la palabra que se está diciendo se pinta del color de acento
-   y crece un poco; cada trozo entra con un "salto". Con Edge los tiempos son exactos; con Gemini se reparten donde
-   la voz habla (según sus silencios). */
+   y crece un poco; cada trozo entra con un "salto". Los tiempos son exactos con Whisper (voz de Google) o con Edge;
+   si no hay, se reparten donde la voz habla (según sus silencios). */
 const normal = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '');
 async function tiemposPalabras(v, texto) {
   const tokens = limpio(texto).split(' ').filter(Boolean);
@@ -265,6 +411,9 @@ function archivoAss(eventos, colorTitulo) {
 const SALIDA = ['-r', String(FPS), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2'];
 const AJUSTE = `scale=${ANCHO}:${ALTO}:force_original_aspect_ratio=increase,crop=${ANCHO}:${ALTO},setsar=1`;
 const AUDIO = 'aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo';
+const COLOR = 'eq=contrast=1.05:saturation=1.12,unsharp=5:5:0.35:5:5:0';
+// Voz de estudio: sin retumbe, sin "eses" chillonas y pareja (compresor suave).
+const LIMPIAR_VOZ = 'highpass=f=75,deesser=i=0.35,acompressor=threshold=0.1:ratio=2.5:attack=8:release=150:makeup=1.6';
 
 // Una toma: sus imágenes (uno o varios clips/fotos cortos, ritmo de Reel; las fotos con un acercamiento suave),
 // sus textos, la voz y el sonido original.
@@ -286,7 +435,8 @@ async function toma(e, i, receta, archivos, logo) {
       else ent.push('-stream_loop', '-1', '-t', parte.toFixed(3), '-i', c.a.f);
       // Fotos: se acercan o se alejan despacio (alternando) para que no queden quietas.
       const zoom = foto ? (j % 2 === 0 ? `,zoompan=z='min(1+0.0012*on,1.15)'` : `,zoompan=z='max(1.15-0.0012*on,1)'`) + `:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${ANCHO}x${ALTO}:fps=${FPS}` : '';
-      fil.push(`[${j}:v]${AJUSTE}${zoom},fps=${FPS},format=yuv420p,trim=duration=${parte.toFixed(3)},setpts=PTS-STARTPTS[c${j}]`);
+      // Color parejo entre tomas de distinto origen: un poco más de contraste, color y nitidez (como un filtro de Reels).
+      fil.push(`[${j}:v]${AJUSTE}${zoom},fps=${FPS},${COLOR},format=yuv420p,trim=duration=${parte.toFixed(3)},setpts=PTS-STARTPTS[c${j}]`);
     });
     n = vis.length;
   }
@@ -304,7 +454,7 @@ async function toma(e, i, receta, archivos, logo) {
   if (uno && uno.audio && receta.audioOriginal) fil.push(`[${iClip}:a]atrim=0:${dur},asetpts=PTS-STARTPTS,volume=${v ? 0.25 : 1},${AUDIO}[ao]`);
   else { ent.push('-f', 'lavfi', '-t', String(dur), '-i', 'anullsrc=r=44100:cl=stereo'); fil.push(`[${n++}:a]${AUDIO}[ao]`); }
   let aud = '[ao]';
-  if (v) { ent.push('-i', v.f); fil.push(`[${n++}:a]adelay=200|200,${AUDIO},apad[av]`, `[ao][av]amix=inputs=2:duration=first:normalize=0[amez]`); aud = '[amez]'; }
+  if (v) { ent.push('-i', v.f); fil.push(`[${n++}:a]${LIMPIAR_VOZ},adelay=200|200,${AUDIO},apad[av]`, `[ao][av]amix=inputs=2:duration=first:normalize=0[amez]`); aud = '[amez]'; }
   const f = path.join(dir, `toma${String(i).padStart(2, '0')}.mp4`);
   await ffmpeg([...ent, '-filter_complex', fil.join(';'), '-map', vid, '-map', aud, '-t', String(dur), ...SALIDA, f]);
   return { f, v, texto: e.texto, dicho: v ? v.dicho : paraVoz(e.voz || '') };
@@ -338,7 +488,7 @@ async function cierre(receta, logo) {
   fil.push(`${vid}format=yuv420p${d.length ? ',' + d.join(',') : ''},fade=t=in:st=0:d=0.35[v]`);
   ent.push('-f', 'lavfi', '-t', String(dur), '-i', 'anullsrc=r=44100:cl=stereo'); fil.push(`[${n++}:a]${AUDIO}[ao]`);
   let aud = '[ao]';
-  if (v) { ent.push('-i', v.f); fil.push(`[${n++}:a]adelay=300|300,${AUDIO},apad[av]`, `[ao][av]amix=inputs=2:duration=first:normalize=0[amez]`); aud = '[amez]'; }
+  if (v) { ent.push('-i', v.f); fil.push(`[${n++}:a]${LIMPIAR_VOZ},adelay=300|300,${AUDIO},apad[av]`, `[ao][av]amix=inputs=2:duration=first:normalize=0[amez]`); aud = '[amez]'; }
   const f = path.join(dir, 'zz-cierre.mp4');
   await ffmpeg([...ent, '-filter_complex', fil.join(';'), '-map', '[v]', '-map', aud, '-t', String(dur), ...SALIDA, f]);
   return { f, cierre: true };
@@ -381,6 +531,12 @@ async function unir(partes) {
 async function whoosh() {
   const f = path.join(dir, 'whoosh.wav');
   await ffmpeg(['-f', 'lavfi', '-i', 'anoisesrc=d=0.45:c=pink:a=0.6', '-af', 'highpass=f=500,lowpass=f=5000,afade=t=in:d=0.18,afade=t=out:st=0.18:d=0.27,volume=0.28', '-ar', '44100', '-ac', '2', f]);
+  return f;
+}
+// "Golpe" grave suave bajo el gancho del comienzo (como en los Reels profesionales), hecho con una onda que baja de tono.
+async function golpe() {
+  const f = path.join(dir, 'golpe.wav');
+  await ffmpeg(['-f', 'lavfi', '-i', "aevalsrc='0.55*sin(2*PI*(95-45*t)*t)*exp(-5*t)+0.22*sin(2*PI*(190-90*t)*t)*exp(-7*t)':d=0.8:s=44100", '-af', 'afade=t=in:d=0.01,volume=0.6', '-ar', '44100', '-ac', '2', f]);
   return f;
 }
 
@@ -444,6 +600,7 @@ async function principal() {
     const m = /^data:image\/(png|jpe?g|webp);base64,(.+)$/.exec(receta.logo);
     if (m) { logo = path.join(dir, 'logo.' + (m[1] === 'jpeg' ? 'jpg' : m[1])); fs.writeFileSync(logo, Buffer.from(m[2], 'base64')); }
   }
+  await prepararVoces();
   const partes = [];
   for (let i = 0; i < receta.escenas.length; i++) { log(`Toma ${i + 1} de ${receta.escenas.length}…`); partes.push(await toma(receta.escenas[i], i, receta, archivos, logo)); }
   const c = await cierre(receta, logo);
@@ -493,6 +650,16 @@ async function principal() {
       `[av][md]amix=inputs=2:duration=first:normalize=0[am]`);
     aud = '[am]';
   }
+  try {
+    const g = await golpe();
+    ent.push('-i', g);
+    const ig = n++;
+    fil.push(`[${ig}:a]${AUDIO}[gp]`, `${aud}[gp]amix=inputs=2:duration=first:normalize=0[ag]`);
+    aud = '[ag]';
+  } catch (e) { log('Sin golpe de inicio:', e.message); }
+  // Volumen parejo al estándar de TikTok, Reels y YouTube (−14 LUFS, sin saturar).
+  fil.push(`${aud}loudnorm=I=-14:TP=-1.5:LRA=11,${AUDIO}[afin]`);
+  aud = '[afin]';
   const salida = (f) => [...ent, '-filter_complex', f.join(';'), '-map', '[v]', '-map', aud, '-t', dur.toFixed(2), ...SALIDA, '-movflags', '+faststart', final];
   try {
     await ffmpeg(salida(fil));
