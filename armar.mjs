@@ -213,11 +213,18 @@ async function alinear(wav, texto, n) {
     if (py === 'simulado') {
       if (process.env.WHISPER_SIM === 'falla') throw new Error('sin Whisper (prueba)');
       // Pruebas: los mismos tiempos con que suena la voz simulada (0,06 s por letra y 0,6 s entre párrafos).
+      // "ruido": como Whisper de verdad, no oye un párrafo entero ni una de cada cuatro palabras, y oye mal los números.
+      const ruido = process.env.WHISPER_SIM === 'ruido';
       const pal = []; let t0 = 0;
-      for (const par of texto.split(/\n\n+/)) {
-        for (const m of par.matchAll(/\S+/g)) pal.push({ t: m[0], a: +(t0 + m.index * 0.06).toFixed(3), d: +(m[0].length * 0.06).toFixed(3) });
+      texto.split(/\n\n+/).forEach((par, ip) => {
+        let k = 0;
+        for (const m of par.matchAll(/\S+/g)) {
+          k++;
+          if (ruido && (ip === 1 || k % 4 === 0)) continue;
+          pal.push({ t: ruido && /\d/.test(m[0]) ? 'numero' : m[0], a: +(t0 + m.index * 0.06).toFixed(3), d: +(m[0].length * 0.06).toFixed(3) });
+        }
         t0 += par.length * 0.06 + 0.6;
-      }
+      });
       fs.writeFileSync(tj, JSON.stringify(pal));
     } else {
       const crudo = path.join(dir, `whisper-${n}.f32`);
@@ -236,6 +243,60 @@ async function alinear(wav, texto, n) {
    Respaldo: Microsoft Edge (si Google no responde o se acabó el cupo del día). */
 const vocesListas = new Map(); // escena (número o 'cierre') → { f, dur, palabras, dicho }
 let googleAgotada = ''; // motivo, si Google ya dijo que se acabó el cupo de hoy (no se le vuelve a pedir)
+// Empareja las palabras del guion con las que oyó Whisper (alineación de secuencias, como un "diff"): tolera palabras
+// que Whisper no oyó, oyó distinto (números) o juntó. Las que no se emparejan toman el tiempo entre sus vecinas.
+// Devuelve { t: [{ a, b }] por palabra del guion, bien: cuántas se emparejaron }.
+const parecidas = (x, y) => {
+  if (!x || !y) return 0;
+  if (x === y) return 3;
+  if (x.length >= 3 && y.length >= 3 && (x.startsWith(y) || y.startsWith(x))) return 2;
+  if (Math.min(x.length, y.length) < 4) return 0;
+  // Distancia de edición corta (tildes y letras cambiadas).
+  const d = Array.from({ length: y.length + 1 }, (_v, j) => j);
+  for (let i = 1; i <= x.length; i++) { let prev = d[0]; d[0] = i; for (let j = 1; j <= y.length; j++) { const t = d[j]; d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (x[i - 1] === y[j - 1] ? 0 : 1)); prev = t; } }
+  return d[y.length] <= Math.max(1, Math.floor(Math.max(x.length, y.length) * 0.25)) ? 1.5 : 0;
+};
+function tiemposDe(tokens, palabras) {
+  const A = tokens.map((t) => normal(t)), B = palabras.map((p) => normal(p.t));
+  const n = A.length, m = B.length;
+  const P = Array.from({ length: n + 1 }, () => new Float32Array(m + 1));
+  for (let i = 1; i <= n; i++) for (let j = 1; j <= m; j++) {
+    const s = parecidas(A[i - 1], B[j - 1]);
+    P[i][j] = Math.max(P[i - 1][j], P[i][j - 1], s ? P[i - 1][j - 1] + s : -1);
+  }
+  const t = tokens.map(() => ({ a: null, b: null }));
+  let bien = 0;
+  for (let i = n, j = m; i > 0 && j > 0;) {
+    const s = parecidas(A[i - 1], B[j - 1]);
+    if (s && P[i][j] === P[i - 1][j - 1] + s) { t[i - 1] = { a: palabras[j - 1].a, b: palabras[j - 1].a + palabras[j - 1].d, j: j - 1 }; bien++; i--; j--; }
+    else if (P[i][j] === P[i - 1][j]) i--; else j--;
+  }
+  if (!bien) return { t, bien };
+  // Whisper a veces junta varias palabras en una ("300-482-0472"): su tiempo se reparte entre ellas.
+  for (let k = 0; k < n; k++) {
+    if (t[k].j == null || B[t[k].j].length <= A[k].length) continue;
+    let f = k, junto = A[k];
+    while (f + 1 < n && t[f + 1].a == null && B[t[k].j].startsWith(junto + A[f + 1])) { f++; junto += A[f]; }
+    if (f === k) continue;
+    const { a: a0, b: b0 } = t[k], largo = junto.length;
+    let h = a0;
+    for (let q = k; q <= f; q++) { const d = ((b0 - a0) * A[q].length) / largo; t[q] = { a: h, b: h + d }; h += d; }
+    bien += f - k; k = f;
+  }
+  // Las que faltan: repartidas entre la anterior y la siguiente emparejada, según lo largo de cada palabra.
+  const peso = (k) => (A[k] || '').length + 1;
+  for (let k = 0; k < n;) {
+    if (t[k].a != null) { k++; continue; }
+    let f = k; while (f < n && t[f].a == null) f++;
+    const ini = k > 0 ? t[k - 1].b : Math.max(0, t[f].a - [...Array(f - k).keys()].reduce((x, q) => x + peso(k + q) * 0.07, 0));
+    const fin = f < n ? t[f].a : t[k - 1].b + [...Array(f - k).keys()].reduce((x, q) => x + peso(k + q) * 0.07, 0);
+    const total = [...Array(f - k).keys()].reduce((x, q) => x + peso(k + q), 0) || 1;
+    let h = ini;
+    for (let q = k; q < f; q++) { const d = ((fin - ini) * peso(q)) / total; t[q] = { a: h, b: h + Math.max(0.02, d) }; h += d; }
+    k = f;
+  }
+  return { t, bien };
+}
 // Dónde cortar la grabación entera entre escenas. Devuelve [[desde, hasta], …] por escena, o null si no cuadra.
 async function cortesVoz(dichos, palabras, wav, dur) {
   const tramos = await tramosVoz(wav, dur);
@@ -245,18 +306,12 @@ async function cortesVoz(dichos, palabras, wav, dur) {
   // Dónde empieza y termina cada escena según Whisper (si lo hay).
   let marcas = null;
   if (palabras) {
-    const plano = [];
-    dichos.forEach((d, s) => limpio(d).split(' ').forEach((t) => { const x = normal(t); if (x) plano.push({ s, x, a: null, b: null }); }));
-    let j = 0;
-    for (const f of plano) {
-      for (let k = j; k < Math.min(palabras.length, j + 6); k++) {
-        const p = normal(palabras[k].t);
-        if (p && (p === f.x || (p.length >= 3 && f.x.length >= 3 && (f.x.startsWith(p) || p.startsWith(f.x))))) { f.a = palabras[k].a; f.b = palabras[k].a + palabras[k].d; j = k + 1; break; }
-      }
-    }
-    const bien = plano.filter((f) => f.a != null).length;
-    marcas = dichos.map((_d, s) => { const m = plano.filter((f) => f.s === s && f.a != null); return m.length ? [m[0].a, m[m.length - 1].b] : null; });
-    if (bien < plano.length * 0.6 || marcas.some((m) => !m)) { log(`Whisper reconoció pocas palabras (${bien} de ${plano.length}); se corta por las pausas.`); marcas = null; }
+    const tokens = [], deEscena = [];
+    dichos.forEach((d, s) => limpio(d).split(' ').filter((x) => normal(x)).forEach((x) => { tokens.push(x); deEscena.push(s); }));
+    const { t, bien } = tiemposDe(tokens, palabras);
+    marcas = dichos.map((_d, s) => { const k = deEscena.indexOf(s), u = deEscena.lastIndexOf(s); return k < 0 || t[k].a == null ? null : [t[k].a, t[u].b]; });
+    log(`Whisper reconoció ${bien} de ${tokens.length} palabras del guion.`);
+    if (bien < tokens.length * 0.5 || marcas.some((m) => !m)) { log('Muy pocas para cortar por escenas; se corta por las pausas.'); marcas = null; }
   }
   const cortes = [];
   if (marcas) {
@@ -351,15 +406,8 @@ async function tiemposPalabras(v, texto) {
   const tokens = limpio(texto).split(' ').filter(Boolean);
   const res = tokens.map((t) => ({ txt: t, a: null, b: null }));
   if (v && v.palabras) {
-    let j = 0;
-    res.forEach((r) => {
-      const n = normal(r.txt);
-      if (!n) return;
-      for (let k = j; k < Math.min(v.palabras.length, j + 4); k++) {
-        const p = normal(v.palabras[k].t);
-        if (p && (p === n || n.startsWith(p) || p.startsWith(n) || n.includes(p))) { r.a = v.palabras[k].a; r.b = v.palabras[k].a + v.palabras[k].d; j = k + 1; break; }
-      }
-    });
+    const { t, bien } = tiemposDe(tokens, v.palabras);
+    if (bien) t.forEach((x, k) => { res[k].a = x.a; res[k].b = x.b; });
   }
   if (res.every((r) => r.a == null)) {
     // Sin tiempos: se reparten las palabras solo donde la voz habla (saltando silencios), según lo largo de cada una.
