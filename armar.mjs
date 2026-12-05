@@ -176,8 +176,11 @@ async function vozEdge(texto, n) {
    las palabras; solo se usan sus tiempos (el texto de los subtítulos es siempre el del guion). Si no se puede instalar
    o falla, los tiempos se calculan con los silencios de la voz (como antes). */
 const PY_WHISPER = `import json, sys
+import numpy as np
 from faster_whisper import WhisperModel
-audio, salida, pista = sys.argv[1:4]
+crudo, salida, pista = sys.argv[1:4]
+# El audio llega ya decodificado (16 kHz, mono, float32): así no depende de la librería PyAV para leerlo.
+audio = np.fromfile(crudo, dtype=np.float32)
 m = WhisperModel("base", device="cpu", compute_type="int8")
 segs, _ = m.transcribe(audio, language="es", word_timestamps=True, initial_prompt=pista[:900], beam_size=5, condition_on_previous_text=False, vad_filter=False)
 pal = []
@@ -216,7 +219,11 @@ async function alinear(wav, texto, n) {
         t0 += par.length * 0.06 + 0.6;
       }
       fs.writeFileSync(tj, JSON.stringify(pal));
-    } else await correr(py, [path.join(dir, 'whisper.py'), wav, tj, texto.replace(/\s+/g, ' ')], 300000);
+    } else {
+      const crudo = path.join(dir, `whisper-${n}.f32`);
+      await ffmpeg(['-i', wav, '-ar', '16000', '-ac', '1', '-f', 'f32le', crudo]);
+      await correr(py, [path.join(dir, 'whisper.py'), crudo, tj, texto.replace(/\s+/g, ' ')], 300000);
+    }
     const pal = JSON.parse(fs.readFileSync(tj, 'utf8'));
     return Array.isArray(pal) && pal.length ? pal : null;
   } catch (e) { log('Whisper no pudo escuchar la voz:', e.message); return null; }
@@ -268,8 +275,11 @@ async function cortesVoz(dichos, palabras, wav, dur) {
     for (let s = 0; s < N - 1; s++) {
       acum += pesos[s];
       const esperado = tramos[0][0] + (habla * acum) / total;
-      const h = huecos.filter(([a, b]) => b - a >= 0.3 && a > desde + 0.3).sort((x, y) => Math.abs((x[0] + x[1]) / 2 - esperado) - Math.abs((y[0] + y[1]) / 2 - esperado))[0];
-      if (!h || Math.abs((h[0] + h[1]) / 2 - esperado) > Math.max(1.2, habla * 0.12)) return null;
+      // Entre las pausas cercanas a donde debería terminar, la más larga (la de cambio de párrafo es más larga que la de una coma).
+      const tol = Math.max(2, habla * 0.2);
+      const h = huecos.filter(([a, b]) => b - a >= 0.2 && a > desde + 0.3 && Math.abs((a + b) / 2 - esperado) <= tol)
+        .sort((x, y) => (y[1] - y[0]) - Math.abs((y[0] + y[1]) / 2 - esperado) * 0.15 - ((x[1] - x[0]) - Math.abs((x[0] + x[1]) / 2 - esperado) * 0.15))[0];
+      if (!h) { log(`Sin pausa cerca del final de la escena ${s + 1} (esperado ${esperado.toFixed(1)} s; pausas: ${huecos.map(([a, b]) => `${a.toFixed(1)}-${b.toFixed(1)}`).join(' ')}).`); return null; }
       cortes.push((h[0] + h[1]) / 2); desde = h[1];
     }
   }
