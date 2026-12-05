@@ -57,11 +57,11 @@ function renglones(t, max, maxLineas) {
 }
 let nArchivo = 0;
 // Un drawtext por renglón (centrados). enable: entre qué segundos se ve. borde: letra blanca con contorno negro (sin caja).
-function textos(lineas, { tam, y, caja = 'black@0.55', enable, borde = 0 }) {
+function textos(lineas, { tam, y, caja = 'black@0.55', enable, borde = 0, color = 'white' }) {
   return lineas.map((ln, i) => {
     const f = path.join(dir, `t${nArchivo++}.txt`);
     fs.writeFileSync(f, ln);
-    return `drawtext=fontfile=${FUENTE}:textfile=${f}:expansion=none:fontcolor=white:fontsize=${tam}:` +
+    return `drawtext=fontfile=${FUENTE}:textfile=${f}:expansion=none:fontcolor=${color}:fontsize=${tam}:` +
       (borde ? `borderw=${borde}:bordercolor=black@0.95:shadowcolor=black@0.5:shadowx=3:shadowy=3:` : `box=1:boxcolor=${caja}:boxborderw=18:`) +
       `x=(w-text_w)/2:y=${y}+${i}*${Math.round(tam * 1.32)}` + (enable ? `:enable='${enable}'` : '');
   });
@@ -160,7 +160,10 @@ async function toma(e, i, receta, archivos, logo) {
   if (dibujos.length) cadena += ',' + dibujos.join(',');
   fil.push(cadena + '[base]');
   let vid = '[base]';
-  if (logo) { ent.push('-loop', '1', '-i', logo); const il = n++; fil.push(`[${il}:v]scale=150:-1,format=rgba,pad=iw+28:ih+28:14:14:color=white@0.9[lg]`, `${vid}[lg]overlay=W-w-36:44:shortest=1[conlogo]`); vid = '[conlogo]'; }
+  if (logo) { ent.push('-loop', '1', '-i', logo); const il = n++; // Sin marco: un brillo blanco suave alrededor de la forma del logo (se lee sobre tomas oscuras o claras).
+    fil.push(`[${il}:v]scale='min(190,iw*1.5)':-2:flags=lanczos,format=rgba,pad=iw+28:ih+28:14:14:color=black@0,split=3[lgA][lgB][lgC]`,
+      `[lgB]lutrgb=r=255:g=255:b=255,boxblur=4:1[h1]`, `[lgC]lutrgb=r=255:g=255:b=255,boxblur=10:1[h2]`, `[h2][h1]overlay[halo]`,
+      `[halo][lgA]overlay=0:0[lg]`, `${vid}[lg]overlay=W-w-24:30:shortest=1[conlogo]`); vid = '[conlogo]'; }
   // Audio: sonido original (más bajito si hay voz) o silencio, más la voz.
   const uno = vis.length === 1 && !/^image\//.test(vis[0].tipo) ? vis[0].a : null;
   if (uno && uno.audio && receta.audioOriginal) fil.push(`[${iClip}:a]atrim=0:${dur},asetpts=PTS-STARTPTS,volume=${v ? 0.25 : 1},${AUDIO}[ao]`);
@@ -171,24 +174,32 @@ async function toma(e, i, receta, archivos, logo) {
   await ffmpeg([...ent, '-filter_complex', fil.join(';'), '-map', vid, '-map', aud, '-t', String(dur), ...SALIDA, f]);
   return f;
 }
-// Cierre: tarjeta corta con el logo (sobre blanco, para que se vea con cualquier color), el nombre, el WhatsApp y la red.
-// El llamado a la acción y su voz solo van si la última escena no lo dijo ya (eso lo decide el gestor).
+// Cierre: tarjeta corta con el logo (tal cual, sin marco y sin agrandarlo de más para que se vea nítido), el nombre, el WhatsApp y la red.
+// La voz invita a escribir, salvo que la voz de la última escena ya lo haya dicho (eso lo decide el gestor).
+// Un color oscuro de la marca para letras sobre blanco (si la marca es muy clara, gris oscuro).
+function colorSobreBlanco(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+  if (!m) return '0x222222';
+  const n = parseInt(m[1], 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) < 150 ? '0x' + m[1] : '0x222222';
+}
 async function cierre(receta, logo) {
   const c = receta.cierre || {};
   if (!c.titulo && !c.texto && !c.whatsapp && !logo) return null;
   const v = receta.voz && c.voz ? await voz(c.voz, 'cierre') : null;
   const dur = Math.max(c.texto ? 3.5 : 2.8, v ? v.dur + 0.6 : 0);
-  const ent = ['-f', 'lavfi', '-t', String(dur), '-i', `color=c=${receta.color.replace('#', '0x')}:s=${ANCHO}x${ALTO}:r=${FPS}`];
+  // Fondo blanco: el logo se ve nítido y con sus colores de verdad (casi todos los logos se hacen para fondo blanco).
+  const marca = colorSobreBlanco(receta.color);
+  const ent = ['-f', 'lavfi', '-t', String(dur), '-i', `color=c=white:s=${ANCHO}x${ALTO}:r=${FPS}`];
   const fil = [];
   let n = 1, vid = '[0:v]';
-  if (logo) { ent.push('-loop', '1', '-i', logo); fil.push(`[${n++}:v]scale=440:-1,format=rgba,pad=iw+90:ih+90:45:45:color=white[lg]`, `[0:v][lg]overlay=(W-w)/2:H*0.17:shortest=1[cl]`); vid = '[cl]'; }
+  if (logo) { ent.push('-loop', '1', '-i', logo); fil.push(`[${n++}:v]scale='min(520,iw*1.5)':-2:flags=lanczos,format=rgba[lg]`, `[0:v][lg]overlay=(W-w)/2:H*0.43-h:shortest=1[cl]`); vid = '[cl]'; }
   const d = [
-    ...textos(renglones(c.titulo, 20, 2), { tam: 84, y: 'h*0.50', borde: 4 }),
-    ...(c.whatsapp ? textos([limpio(c.whatsapp)], { tam: 66, y: 'h*0.62', caja: 'black@0.35' }) : []),
-    ...(c.red ? textos([limpio(c.red)], { tam: 52, y: 'h*0.69', borde: 3 }) : []),
-    ...(c.texto ? textos(renglones(c.texto, 26, 3), { tam: 50, y: 'h*0.77', caja: 'black@0.3' }) : []),
+    ...textos(renglones(c.titulo, 20, 2), { tam: 84, y: 'h*0.50', caja: 'white@0', color: marca }),
+    ...(c.whatsapp ? textos([limpio(c.whatsapp)], { tam: 64, y: 'h*0.62', caja: marca + '@1' }) : []),
+    ...(c.red ? textos([limpio(c.red)], { tam: 50, y: 'h*0.695', caja: 'white@0', color: '0x444444' }) : []),
+    ...(c.texto ? textos(renglones(c.texto, 26, 3), { tam: 48, y: 'h*0.77', caja: 'white@0', color: '0x333333' }) : []),
   ];
-  // Entra con un fundido corto.
   fil.push(`${vid}format=yuv420p${d.length ? ',' + d.join(',') : ''},fade=t=in:st=0:d=0.35[v]`);
   ent.push('-f', 'lavfi', '-t', String(dur), '-i', 'anullsrc=r=44100:cl=stereo'); fil.push(`[${n++}:a]${AUDIO}[ao]`);
   let aud = '[ao]';
