@@ -11,6 +11,10 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+// Escenas animadas en 3D (opción "Animado" o "Mixto"): animado.mjs, junto a este archivo. Si falta, esas escenas
+// quedan con fondo de color y su título (el video se arma igual).
+let ANIM = null;
+try { ANIM = await import('./animado.mjs'); } catch (_e) { ANIM = null; }
 
 const { URL_FUNCION, TRABAJO, TOKEN, CLAVE } = process.env;
 const ANCHO = 1080, ALTO = 1920, FPS = 30;
@@ -389,6 +393,11 @@ async function prepararVoces() {
 // La voz de una escena: la ya grabada; si no, Google para esa escena; si no, Edge (para que el video nunca quede mudo).
 async function voz(texto, n) {
   if (vocesListas.has(n)) return vocesListas.get(n);
+  const r0 = await vozNueva(texto, n);
+  if (r0) vocesListas.set(n, r0); // si hay que volver a dibujar la escena, no se graba otra vez
+  return r0;
+}
+async function vozNueva(texto, n) {
   const dicho = paraVoz(texto);
   const r = googleAgotada ? { ok: false, motivo: googleAgotada } : await llamar('render_voz', { texto: dicho });
   if (r.ok && r.audio) {
@@ -480,11 +489,25 @@ const LIMPIAR_VOZ = 'highpass=f=75,deesser=i=0.35,acompressor=threshold=0.1:rati
 
 // Una toma: sus imágenes (uno o varios clips/fotos cortos, ritmo de Reel; las fotos con un acercamiento suave),
 // sus textos, la voz y el sonido original.
-async function toma(e, i, receta, archivos, logo) {
+async function toma(e, i, receta, archivos, logo, intento = 0) {
   const v = receta.voz && e.voz ? await voz(e.voz, i) : null;
   // Un poco de aire al final para la transición (la voz empieza a los 0,2 s).
   const dur = Math.min(40, Math.max(e.seg, v ? v.dur + 0.2 + TRANSICION + 0.25 : 0));
-  const vis = (e.clips && e.clips.length ? e.clips : e.archivo ? [e.archivo] : []).map((c) => ({ ...c, a: archivos.get(c.url) })).filter((c) => c.a);
+  let vis = e.usarAnim ? [] : (e.clips && e.clips.length ? e.clips : e.archivo ? [e.archivo] : []).map((c) => ({ ...c, a: archivos.get(c.url) })).filter((c) => c.a);
+  // Escena animada en 3D: la dibuja animado.mjs con Chrome, del largo exacto de la escena (ya con su título adentro).
+  let animada = false;
+  if (!vis.length && e.anim && ANIM && ANIM.chromeDisponible()) {
+    try {
+      const fa = path.join(dir, `anim${String(i).padStart(2, '0')}-${intento}.mp4`);
+      const rev = await ANIM.filmarEscena({ anim: e.anim, dur, colores: coloresMascota(receta), salida: fa, letraDir: LETRA.dir, fps: FPS });
+      if (rev && rev.avisos && rev.avisos.length) log(`Escena ${i + 1}: revisión automática → ${rev.avisos.join(', ')}.`);
+      vis = [{ tipo: 'video/mp4', a: { f: fa, audio: false }, animada: true }];
+      animada = true;
+    } catch (err) {
+      log(`No se pudo dibujar la escena animada ${i + 1}:`, err.message);
+      if (!avisos.some((x) => x.startsWith('Animación'))) avisos.push('Animación: una escena no se pudo dibujar y quedó con fondo de color.');
+    }
+  }
   const ent = [], fil = [];
   let n = 0;
   const parte = vis.length ? dur / vis.length : dur;
@@ -499,7 +522,7 @@ async function toma(e, i, receta, archivos, logo) {
       // Fotos: se acercan o se alejan despacio (alternando) para que no queden quietas.
       const zoom = foto ? (j % 2 === 0 ? `,zoompan=z='min(1+0.0012*on,1.15)'` : `,zoompan=z='max(1.15-0.0012*on,1)'`) + `:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${ANCHO}x${ALTO}:fps=${FPS}` : '';
       // Color parejo entre tomas de distinto origen: un poco más de contraste, color y nitidez (como un filtro de Reels).
-      fil.push(`[${j}:v]${AJUSTE}${zoom},fps=${FPS},${COLOR},format=yuv420p,trim=duration=${parte.toFixed(3)},setpts=PTS-STARTPTS[c${j}]`);
+      fil.push(`[${j}:v]${AJUSTE}${zoom},fps=${FPS},${c.animada ? '' : COLOR + ','}format=yuv420p,trim=duration=${parte.toFixed(3)},setpts=PTS-STARTPTS[c${j}]`);
     });
     n = vis.length;
   }
@@ -520,7 +543,7 @@ async function toma(e, i, receta, archivos, logo) {
   if (v) { ent.push('-i', v.f); fil.push(`[${n++}:a]${LIMPIAR_VOZ},adelay=200|200,${AUDIO},apad[av]`, `[ao][av]amix=inputs=2:duration=first:normalize=0[amez]`); aud = '[amez]'; }
   const f = path.join(dir, `toma${String(i).padStart(2, '0')}.mp4`);
   await ffmpeg([...ent, '-filter_complex', fil.join(';'), '-map', vid, '-map', aud, '-t', String(dur), ...SALIDA, f]);
-  return { f, v, texto: e.texto, dicho: v ? v.dicho : paraVoz(e.voz || '') };
+  return { f, v, texto: animada ? '' : e.texto, dicho: v ? v.dicho : paraVoz(e.voz || ''), animada, i };
 }
 // Cierre: tarjeta corta con el logo (tal cual, sin marco y sin agrandarlo de más para que se vea nítido), el nombre, el WhatsApp y la red.
 // La voz invita a escribir, salvo que la voz de la última escena ya lo haya dicho (eso lo decide el gestor).
@@ -603,6 +626,118 @@ async function golpe() {
   return f;
 }
 
+// Colores de la mascota: camisa del color de la marca (si es muy clara, azul) y gorra en su tono oscuro.
+function coloresMascota(receta) {
+  const m = /^#([0-9a-f]{6})$/i.exec(String(receta.color || ''));
+  const n = m ? parseInt(m[1], 16) : 0x2f6fe0, luz = 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
+  const gorra = colorSobreBlanco(receta.color).replace('0x', '#');
+  return { camisa: m && luz < 200 ? '#' + m[1] : '#2f6fe0', gorra: gorra === '#222222' ? '#1b2a6b' : gorra };
+}
+// Revisión final con IA: fotos de cada escena del video terminado (2 de las animadas: a mitad y casi al final).
+async function revisarVideo(final, inicios, partes, dur) {
+  const fotos = [], escenas = [];
+  for (let k = 0; k < partes.length; k++) {
+    const p = partes[k];
+    if (p.cierre) continue;
+    const ini = inicios[k] || 0, fin = k + 1 < inicios.length ? inicios[k + 1] : dur, e = receta.escenas[k] || {};
+    for (const x of p.animada ? [0.45, 0.85] : [0.5]) {
+      const f = path.join(dir, `revision-${k}-${Math.round(x * 100)}.jpg`);
+      try {
+        await ffmpeg(['-ss', (ini + (fin - ini) * x).toFixed(2), '-i', final, '-frames:v', '1', '-vf', 'scale=360:640', '-q:v', '6', f]);
+        fotos.push({ n: k, b64: fs.readFileSync(f).toString('base64') });
+      } catch (_e) { /* sin foto de ese momento */ }
+    }
+    escenas.push({ n: k, tipo: p.animada ? 'animada' : (e.clips && e.clips.length) || e.archivo ? 'toma real' : 'fondo de color', titulo: e.texto || '', voz: String(e.voz || '').slice(0, 160),
+      se_ve: String(e.se_ve || '').slice(0, 160), plan: p.animada && e.anim ? `${e.anim.plantilla}, ${e.anim.equipo}, ${e.anim.pieza}, ${e.anim.accion}` : '' });
+  }
+  if (!fotos.length) return [];
+  log('Revisando el video terminado con la IA…');
+  const r = await llamar('render_revisar', { fotos: fotos.slice(0, 20), escenas });
+  if (!r.ok) { log('No se pudo revisar con la IA:', r.motivo || ''); return []; }
+  const malas = (Array.isArray(r.escenas) ? r.escenas : []).filter((x) => x && x.grave && Number.isInteger(x.n) && x.n >= 0 && x.n < partes.length)
+    .map((x) => ({ n: x.n, problema: String(x.problema || 'se ve raro').slice(0, 160) }));
+  log(malas.length ? `La IA vio ${malas.length} escena(s) por mejorar.` : 'Revisión de la IA: todo se ve bien.');
+  return malas;
+}
+// Une las tomas, pone títulos, subtítulos, barra, whoosh, música y volumen parejo. Devuelve el archivo final.
+async function ensamblar(partes, c, vuelta) {
+  log('Uniendo con transiciones…');
+  const { base, inicios, cortes } = await unir(partes);
+  const { dur } = await sonda(base);
+  // Títulos animados y subtítulos palabra por palabra, sobre todo el video.
+  const eventos = [];
+  for (let k = 0; k < partes.length; k++) {
+    const p = partes[k];
+    if (p.cierre) continue;
+    const ini = inicios[k] || 0, fin = (k + 1 < inicios.length ? inicios[k + 1] + TRANSICION : dur);
+    if (p.texto) eventos.push(`Dialogue: 0,${tiempoAss(ini + 0.05)},${tiempoAss(fin - 0.05)},Titulo,,0,0,0,,{\\fad(120,150)\\fscx70\\fscy70\\t(0,170,\\fscx104\\fscy104)\\t(170,260,\\fscx100\\fscy100)}${textoAss(p.texto)}`);
+    if (receta.subtitulos && p.dicho) eventos.push(...eventosSubtitulos(await tiemposPalabras(p.v, p.dicho), ini + (p.v ? 0.2 : 0)));
+  }
+  const ass = archivoAss(eventos, colorSobreBlanco(receta.color).replace('0x', '#'));
+  const durCuerpo = c ? (inicios[inicios.length - 1] || dur) : dur;
+  const final = path.join(dir, `final-${vuelta}.mp4`);
+  const ent = ['-i', base], fil = [];
+  // Video: textos + barra de progreso (se llena de izquierda a derecha hasta el cierre).
+  const fuentes = `:fontsdir=${LETRA.dir.replace(/:/g, '\\:')}`;
+  fil.push(`[0:v]subtitles=${ass.replace(/:/g, '\\:')}${fuentes}[vt]`, // (si falla, se cambia por "null" abajo)
+    `color=c=${ACENTO.replace('#', '0x')}:s=${ANCHO}x12:r=${FPS}:d=${dur.toFixed(2)}[barra]`,
+    `[vt][barra]overlay=x='-w+w*min(t/${durCuerpo.toFixed(2)},1)':y=H-12:shortest=1:enable='lt(t,${durCuerpo.toFixed(2)})'[v]`);
+  // Audio: voces + "whoosh" en cada transición + música que baja cuando habla la voz.
+  let n = 1, aud = '[0:a]';
+  fil.push(`[0:a]${AUDIO}[a0]`); aud = '[a0]';
+  if (cortes.length) {
+    const w = await whoosh();
+    ent.push('-i', w);
+    const iw = n++;
+    fil.push(`[${iw}:a]asplit=${cortes.length}${cortes.map((_x, k) => `[w${k}]`).join('')}`);
+    cortes.forEach((t, k) => fil.push(`[w${k}]adelay=${Math.max(0, Math.round((t - 0.12) * 1000))}:all=1[wd${k}]`));
+    fil.push(`${aud}${cortes.map((_x, k) => `[wd${k}]`).join('')}amix=inputs=${cortes.length + 1}:duration=first:normalize=0[aw]`);
+    aud = '[aw]';
+  }
+  let mus = null;
+  if (receta.musica) {
+    log('Poniendo la música…');
+    try {
+      if (receta.musica.libreria) {
+        // Música incluida: se compone aquí mismo (musica.mjs), del largo justo del video.
+        const M = await import('./musica.mjs');
+        mus = path.join(dir, 'musica.wav');
+        fs.writeFileSync(mus, M.aWav(M.sintetizar(receta.musica.libreria, dur + 1, { semilla: Math.floor(dur * 1000) })));
+      } else mus = await bajar(receta.musica.url, 'musica.audio');
+    } catch (e) { log('Sin música:', e.message); if (!avisos.some((x) => x.startsWith('Música'))) avisos.push('Música: no se pudo poner en este video.'); mus = null; }
+  }
+  if (mus) {
+    ent.push('-stream_loop', '-1', '-i', mus);
+    const im = n++;
+    const vol = Math.min(1, Math.max(0.05, Number(receta.musica.volumen) || 0.18)) * 1.6;
+    fil.push(`${aud}asplit=2[av][sc]`,
+      `[${im}:a]volume=${vol.toFixed(2)},${AUDIO},afade=t=in:d=0.6,afade=t=out:st=${Math.max(0, dur - 1.8).toFixed(2)}:d=1.8[m0]`,
+      `[m0][sc]sidechaincompress=threshold=0.02:ratio=8:attack=20:release=450:makeup=1[md]`,
+      `[av][md]amix=inputs=2:duration=first:normalize=0[am]`);
+    aud = '[am]';
+  }
+  try {
+    const g = await golpe();
+    ent.push('-i', g);
+    const ig = n++;
+    fil.push(`[${ig}:a]${AUDIO}[gp]`, `${aud}[gp]amix=inputs=2:duration=first:normalize=0[ag]`);
+    aud = '[ag]';
+  } catch (e) { log('Sin golpe de inicio:', e.message); }
+  // Volumen parejo al estándar de TikTok, Reels y YouTube (−14 LUFS, sin saturar).
+  fil.push(`${aud}loudnorm=I=-14:TP=-1.5:LRA=11,${AUDIO}[afin]`);
+  aud = '[afin]';
+  const salida = (f) => [...ent, '-filter_complex', f.join(';'), '-map', '[v]', '-map', aud, '-t', dur.toFixed(2), ...SALIDA, '-movflags', '+faststart', final];
+  try {
+    await ffmpeg(salida(fil));
+  } catch (e) {
+    // Plan B: sin textos animados (por si la letra o libass fallaran), con todo lo demás; plan C: solo unido.
+    log('Textos animados no disponibles:', e.message);
+    avisos.push('No se pudieron poner los títulos y subtítulos animados en este video.');
+    try { await ffmpeg(salida([`[0:v]null[vt]`, ...fil.slice(1)])); } catch (e2) { log('Sin barra ni música:', e2.message); await ffmpeg(['-i', base, '-c', 'copy', '-movflags', '+faststart', final]); }
+  }
+  return { final, dur, inicios };
+}
+
 async function principal() {
   if (!URL_FUNCION || !TRABAJO || !TOKEN) throw new Error('Faltan los datos del pedido (URL_FUNCION, TRABAJO, TOKEN).');
   if (!FUENTE) throw new Error('No está la fuente DejaVu Sans (fonts-dejavu-core).');
@@ -663,75 +798,36 @@ async function principal() {
     const m = /^data:image\/(png|jpe?g|webp);base64,(.+)$/.exec(receta.logo);
     if (m) { logo = path.join(dir, 'logo.' + (m[1] === 'jpeg' ? 'jpg' : m[1])); fs.writeFileSync(logo, Buffer.from(m[2], 'base64')); }
   }
+  // Videos animados o mixtos: las escenas sin clip se dibujan (si el gestor no mandó el plano de la escena, uno sensato).
+  if ((receta.origen === 'animado' || receta.origen === 'mixto') && ANIM) receta.escenas.forEach((e, i) => {
+    if (!e.anim) e.anim = ANIM.normalizarAnim({}, i, receta.escenas.length, e.texto);
+  });
   await prepararVoces();
   const partes = [];
   for (let i = 0; i < receta.escenas.length; i++) { log(`Toma ${i + 1} de ${receta.escenas.length}…`); partes.push(await toma(receta.escenas[i], i, receta, archivos, logo)); }
   const c = await cierre(receta, logo);
   if (c) partes.push(c);
-  log('Uniendo con transiciones…');
-  const { base, inicios, cortes } = await unir(partes);
-  const { dur } = await sonda(base);
-  // Títulos animados y subtítulos palabra por palabra, sobre todo el video.
-  const eventos = [];
-  for (let k = 0; k < partes.length; k++) {
-    const p = partes[k];
-    if (p.cierre) continue;
-    const ini = inicios[k] || 0, fin = (k + 1 < inicios.length ? inicios[k + 1] + TRANSICION : dur);
-    if (p.texto) eventos.push(`Dialogue: 0,${tiempoAss(ini + 0.05)},${tiempoAss(fin - 0.05)},Titulo,,0,0,0,,{\\fad(120,150)\\fscx70\\fscy70\\t(0,170,\\fscx104\\fscy104)\\t(170,260,\\fscx100\\fscy100)}${textoAss(p.texto)}`);
-    if (receta.subtitulos && p.dicho) eventos.push(...eventosSubtitulos(await tiemposPalabras(p.v, p.dicho), ini + (p.v ? 0.2 : 0)));
+  let { final, dur, inicios } = await ensamblar(partes, c, 0);
+  // Revisión final: la IA mira fotos del video terminado (muñecos, manos, piezas, textos). Si una escena animada se ve
+  // rara, se vuelve a dibujar más sencilla; si una toma de stock no tiene que ver (en "Mixto"), se cambia por animación.
+  if (ANIM && (partes.some((p) => p.animada) || receta.origen === 'mixto')) {
+    const malas = await revisarVideo(final, inicios, partes, dur);
+    const arreglar = malas.filter((m) => partes[m.n] && !partes[m.n].cierre && (partes[m.n].animada || (receta.origen === 'mixto' && receta.escenas[m.n].anim)));
+    if (arreglar.length) {
+      for (const m of arreglar) {
+        const e = receta.escenas[m.n];
+        log(`Volviendo a dibujar la escena ${m.n + 1}: ${m.problema}`);
+        if (partes[m.n].animada) e.anim = { ...e.anim, ...ANIM.variante(e.anim, m.problema) }; else e.usarAnim = true;
+        partes[m.n] = await toma(e, m.n, receta, archivos, logo, 1);
+      }
+      ({ final, dur, inicios } = await ensamblar(partes, c, 1));
+      const otra = await revisarVideo(final, inicios, partes, dur);
+      for (const m of otra) if (!avisos.some((x) => x.includes(`escena ${m.n + 1}:`))) avisos.push(`Revisión de la IA, escena ${m.n + 1}: ${m.problema}`);
+    } else if (malas.length) {
+      for (const m of malas.slice(0, 3)) avisos.push(`Revisión de la IA, escena ${m.n + 1}: ${m.problema}`);
+    }
   }
-  const ass = archivoAss(eventos, colorSobreBlanco(receta.color).replace('0x', '#'));
-  const durCuerpo = c ? (inicios[inicios.length - 1] || dur) : dur;
-  let final = path.join(dir, 'final.mp4');
-  const ent = ['-i', base], fil = [];
-  // Video: textos + barra de progreso (se llena de izquierda a derecha hasta el cierre).
-  const fuentes = `:fontsdir=${LETRA.dir.replace(/:/g, '\\:')}`;
-  fil.push(`[0:v]subtitles=${ass.replace(/:/g, '\\:')}${fuentes}[vt]`, // (si falla, se cambia por "null" abajo)
-    `color=c=${ACENTO.replace('#', '0x')}:s=${ANCHO}x12:r=${FPS}:d=${dur.toFixed(2)}[barra]`,
-    `[vt][barra]overlay=x='-w+w*min(t/${durCuerpo.toFixed(2)},1)':y=H-12:shortest=1:enable='lt(t,${durCuerpo.toFixed(2)})'[v]`);
-  // Audio: voces + "whoosh" en cada transición + música que baja cuando habla la voz.
-  let n = 1, aud = '[0:a]';
-  fil.push(`[0:a]${AUDIO}[a0]`); aud = '[a0]';
-  if (cortes.length) {
-    const w = await whoosh();
-    ent.push('-i', w);
-    const iw = n++;
-    fil.push(`[${iw}:a]asplit=${cortes.length}${cortes.map((_x, k) => `[w${k}]`).join('')}`);
-    cortes.forEach((t, k) => fil.push(`[w${k}]adelay=${Math.max(0, Math.round((t - 0.12) * 1000))}:all=1[wd${k}]`));
-    fil.push(`${aud}${cortes.map((_x, k) => `[wd${k}]`).join('')}amix=inputs=${cortes.length + 1}:duration=first:normalize=0[aw]`);
-    aud = '[aw]';
-  }
-  if (receta.musica) {
-    log('Poniendo la música…');
-    const mus = await bajar(receta.musica.url, 'musica.audio');
-    ent.push('-stream_loop', '-1', '-i', mus);
-    const im = n++;
-    const vol = Math.min(1, Math.max(0.05, Number(receta.musica.volumen) || 0.18)) * 1.6;
-    fil.push(`${aud}asplit=2[av][sc]`,
-      `[${im}:a]volume=${vol.toFixed(2)},${AUDIO},afade=t=in:d=0.6,afade=t=out:st=${Math.max(0, dur - 1.8).toFixed(2)}:d=1.8[m0]`,
-      `[m0][sc]sidechaincompress=threshold=0.02:ratio=8:attack=20:release=450:makeup=1[md]`,
-      `[av][md]amix=inputs=2:duration=first:normalize=0[am]`);
-    aud = '[am]';
-  }
-  try {
-    const g = await golpe();
-    ent.push('-i', g);
-    const ig = n++;
-    fil.push(`[${ig}:a]${AUDIO}[gp]`, `${aud}[gp]amix=inputs=2:duration=first:normalize=0[ag]`);
-    aud = '[ag]';
-  } catch (e) { log('Sin golpe de inicio:', e.message); }
-  // Volumen parejo al estándar de TikTok, Reels y YouTube (−14 LUFS, sin saturar).
-  fil.push(`${aud}loudnorm=I=-14:TP=-1.5:LRA=11,${AUDIO}[afin]`);
-  aud = '[afin]';
-  const salida = (f) => [...ent, '-filter_complex', f.join(';'), '-map', '[v]', '-map', aud, '-t', dur.toFixed(2), ...SALIDA, '-movflags', '+faststart', final];
-  try {
-    await ffmpeg(salida(fil));
-  } catch (e) {
-    // Plan B: sin textos animados (por si la letra o libass fallaran), con todo lo demás; plan C: solo unido.
-    log('Textos animados no disponibles:', e.message);
-    avisos.push('No se pudieron poner los títulos y subtítulos animados en este video.');
-    try { await ffmpeg(salida([`[0:v]null[vt]`, ...fil.slice(1)])); } catch (e2) { log('Sin barra ni música:', e2.message); await ffmpeg(['-i', base, '-c', 'copy', '-movflags', '+faststart', final]); }
-  }
+  if (ANIM) ANIM.cerrarNavegador();
   // Si pesa más de lo que deja guardar el gestor (50 MB), se comprime más.
   if (fs.statSync(final).size > 49 * 1048576) {
     log('Comprimiendo…');
