@@ -24,6 +24,7 @@ const TRANSICION = 0.3; // segundos que dura cada transición entre tomas
 const ACENTO = '#FFD400'; // color de la palabra que se está diciendo y de la barra de progreso
 let receta = null;
 const avisos = [];
+const sinDibujo = new Set(); // escenas animadas que no se pudieron dibujar
 const log = (...x) => console.log('[armar]', ...x);
 
 async function llamar(accion, extra = {}) {
@@ -489,6 +490,79 @@ const LIMPIAR_VOZ = 'highpass=f=75,deesser=i=0.35,acompressor=threshold=0.1:rati
 
 // Una toma: sus imágenes (uno o varios clips/fotos cortos, ritmo de Reel; las fotos con un acercamiento suave),
 // sus textos, la voz y el sonido original.
+/* ---------- Sello del logo (arriba a la derecha) ----------
+   Un logo de 190 px deja ilegible la letra pequeña que trae debajo (p. ej. "MANTENIMIENTO CALI"). Se arma una tarjeta
+   blanca de esquinas redondas con sombra suave: a la izquierda la figura del logo (si debajo trae su nombre en letra
+   pequeña, se recorta para no repetirlo) y a la derecha el nombre de la empresa en letra gruesa que sí se lee en el celular.
+   Si el logo es claro (hecho para fondo oscuro), la tarjeta es oscura y la letra blanca. Si algo falla, el logo de siempre. */
+let SELLO = '';
+async function selloLogo(logo, nombre) {
+  try {
+    const W = 400, raw = path.join(dir, 'logo.rgba');
+    await ffmpeg(['-i', logo, '-vf', `scale=${W}:-2:flags=lanczos,format=rgba`, '-frames:v', '1', '-f', 'rawvideo', raw]);
+    const px = fs.readFileSync(raw), H = Math.floor(px.length / (W * 4));
+    if (H < 20) return '';
+    // Con fondo transparente, tinta = lo que no es transparente; con fondo sólido (JPG), lo que no es casi blanco.
+    let transp = 0; for (let o = 3; o < px.length; o += 4) if (px[o] < 30) transp++;
+    const tinta = transp > W * H * 0.1 ? (o) => px[o + 3] > 70 : (o) => !(px[o] > 232 && px[o + 1] > 232 && px[o + 2] > 232);
+    const fila = new Array(H).fill(0);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (tinta((y * W + x) * 4)) fila[y]++;
+    const conTinta = (y) => fila[y] > 1;
+    let t0 = 0; while (t0 < H && !conTinta(t0)) t0++;
+    let b0 = H - 1; while (b0 > t0 && !conTinta(b0)) b0--;
+    if (b0 - t0 < 10) return '';
+    // ¿Trae el nombre en letra pequeña debajo? Primer hueco vacío en la mitad de abajo, con poca altura de tinta debajo.
+    let corte = b0, hueco = 0;
+    for (let y = t0 + Math.round((b0 - t0) * 0.5); y <= b0; y++) {
+      if (!conTinta(y)) { hueco++; continue; }
+      if (hueco >= Math.max(2, (b0 - t0) * 0.02)) { corte = y - hueco - 1; break; }
+      hueco = 0;
+    }
+    // Debajo del corte solo hay renglones finos (raya y letra pequeña): menos del 25 % de la altura con tinta.
+    let filasAbajo = 0; for (let y = corte + 1; y <= b0; y++) if (conTinta(y)) filasAbajo++;
+    const recortado = !!limpio(nombre) && corte < b0 && filasAbajo < (b0 - t0) * 0.25;
+    const y1 = recortado ? corte : b0;
+    // Columnas con tinta de la figura (para no dejar aire a los lados) y su color (para la letra del nombre).
+    let x0 = W, x1 = 0, r = 0, g = 0, b = 0, k = 0;
+    for (let y = t0; y <= y1; y++) for (let x = 0; x < W; x++) {
+      const o = (y * W + x) * 4; if (!tinta(o)) continue;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; r += px[o]; g += px[o + 1]; b += px[o + 2]; k++;
+    }
+    if (!k || x1 - x0 < 8) return '';
+    r = Math.round(r / k); g = Math.round(g / k); b = Math.round(b / k);
+    const claro = 0.299 * r + 0.587 * g + 0.114 * b > 185;
+    const hex = (v) => v.toString(16).padStart(2, '0');
+    const colorLetra = claro ? 'white' : (0.299 * r + 0.587 * g + 0.114 * b < 150 ? `0x${hex(r)}${hex(g)}${hex(b)}` : '0x1d2433');
+    const fondo = claro ? '0x15181e' : 'white';
+    // Medidas (en el video de 1080 px de ancho).
+    const AF = 104, P = 16, SEP = 16, R = 22;
+    const prop = (x1 - x0 + 1) / (y1 - t0 + 1);
+    const wF = Math.max(30, Math.min(230, Math.round(prop * AF))), hF = Math.max(30, Math.min(AF, Math.round(wF / prop)));
+    const lineas = recortado ? renglones(String(nombre).replace(/([a-záéíóúñ])([A-ZÁÉÍÓÚÑ])/g, '$1 $2').toUpperCase(), 14, 2) : []; // "MantenimientoCali" → MANTENIMIENTO / CALI
+    const anchoTexto = 260;
+    const larga = Math.max(0, ...lineas.map((l) => l.length));
+    const tam = larga ? Math.max(20, Math.min(36, Math.floor(anchoTexto / (larga * (LETRA.nombre === 'Poppins' ? 0.72 : 0.74))))) : 0;
+    const altoTexto = lineas.length ? Math.round(tam * 1.18) * lineas.length : 0;
+    const wTxt = larga ? Math.min(anchoTexto, Math.ceil(larga * tam * 0.74)) : 0;
+    const CW = P + wF + (lineas.length ? SEP + wTxt : 0) + P + 4, CH = Math.max(AF, altoTexto) + P * 2;
+    const fuente = LETRA.nombre === 'Poppins' ? path.join(LETRA.dir, 'Poppins-Bold.ttf') : FUENTE;
+    const textos2 = lineas.map((l, i) => {
+      const f = path.join(dir, `sello${i}.txt`); fs.writeFileSync(f, l);
+      return `drawtext=fontfile=${fuente}:textfile=${f}:expansion=none:fontcolor=${colorLetra}:fontsize=${tam}:x=${P + wF + SEP}:y=${Math.round((CH - altoTexto) / 2 + i * tam * 1.18 + tam * 0.06)}`;
+    });
+    const esquina = `if(gt(abs(X-W/2),W/2-${R})*gt(abs(Y-H/2),H/2-${R}),if(lte(hypot(abs(X-W/2)-(W/2-${R}),abs(Y-H/2)-(H/2-${R})),${R}),${claro ? 215 : 255},0),${claro ? 215 : 255})`;
+    const salida = path.join(dir, 'sello.png');
+    await ffmpeg(['-f', 'lavfi', '-i', `color=c=${fondo}:s=${CW}x${CH}`, '-i', logo, '-filter_complex', [
+      `[0:v]format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='${esquina}'${textos2.length ? ',' + textos2.join(',') : ''}[tarjeta]`,
+      `[1:v]scale=${W}:-2:flags=lanczos,format=rgba,crop=${x1 - x0 + 1}:${y1 - t0 + 1}:${x0}:${t0},scale=${wF}:${hF}:flags=lanczos[fig]`,
+      `[tarjeta][fig]overlay=${P}:${Math.round((CH - hF) / 2)}[t2]`,
+      `[t2]split[a][s0]`, `[s0]colorchannelmixer=rr=0:gg=0:bb=0:aa=0.32,pad=iw+28:ih+28:14:14:color=black@0,boxblur=9:2[sombra]`,
+      `[sombra][a]overlay=14:10,format=rgba[sello]`].join(';'), '-map', '[sello]', '-frames:v', '1', salida]);
+    log(`Logo: tarjeta ${CW}x${CH}${recortado ? ' (se recortó el nombre pequeño del logo y se escribió grande)' : ''}.`);
+    return salida;
+  } catch (e) { log('No se pudo armar la tarjeta del logo; va el logo solo.', e.message); return ''; }
+}
+
 async function toma(e, i, receta, archivos, logo, intento = 0) {
   const v = receta.voz && e.voz ? await voz(e.voz, i) : null;
   // Un poco de aire al final para la transición (la voz empieza a los 0,2 s).
@@ -497,15 +571,23 @@ async function toma(e, i, receta, archivos, logo, intento = 0) {
   // Escena animada en 3D: la dibuja animado.mjs con Chrome, del largo exacto de la escena (ya con su título adentro).
   let animada = false;
   if (!vis.length && e.anim && ANIM && ANIM.chromeDisponible()) {
-    try {
-      const fa = path.join(dir, `anim${String(i).padStart(2, '0')}-${intento}.mp4`);
-      const rev = await ANIM.filmarEscena({ anim: e.anim, dur, colores: coloresMascota(receta), salida: fa, letraDir: LETRA.dir, fps: FPS });
-      if (rev && rev.avisos && rev.avisos.length) log(`Escena ${i + 1}: revisión automática → ${rev.avisos.join(', ')}.`);
-      vis = [{ tipo: 'video/mp4', a: { f: fa, audio: false }, animada: true }];
-      animada = true;
-    } catch (err) {
-      log(`No se pudo dibujar la escena animada ${i + 1}:`, err.message);
-      if (!avisos.some((x) => x.startsWith('Animación'))) avisos.push('Animación: una escena no se pudo dibujar y quedó con fondo de color.');
+    // Si el plano de la escena falla, se intenta otra vez con un plano sencillo y seguro (mismo título) antes de dejar color.
+    const planos = [ANIM.normalizarAnim(e.anim, i, receta.escenas.length, e.texto), ANIM.normalizarAnim({ titulo: e.anim.titulo }, i, receta.escenas.length, e.texto)];
+    for (let p = 0; p < planos.length && !animada; p++) {
+      try {
+        const fa = path.join(dir, `anim${String(i).padStart(2, '0')}-${intento}-${p}.mp4`);
+        const rev = await ANIM.filmarEscena({ anim: planos[p], dur, colores: coloresMascota(receta), salida: fa, letraDir: LETRA.dir, fps: FPS });
+        if (rev && rev.avisos && rev.avisos.length) log(`Escena ${i + 1}: revisión automática → ${rev.avisos.join(', ')}.`);
+        if (p) log(`Escena ${i + 1}: se dibujó con el plano sencillo.`);
+        vis = [{ tipo: 'video/mp4', a: { f: fa, audio: false }, animada: true }];
+        animada = true;
+      } catch (err) {
+        log(`No se pudo dibujar la escena animada ${i + 1}${p ? ' (plano sencillo)' : ''}:`, err.message);
+      }
+    }
+    if (animada ? sinDibujo.delete(i) : !sinDibujo.has(i) && sinDibujo.add(i)) {
+      const k = avisos.findIndex((x) => x.startsWith('Animación')); if (k >= 0) avisos.splice(k, 1);
+      if (sinDibujo.size) avisos.push(sinDibujo.size === 1 ? 'Animación: una escena no se pudo dibujar y quedó con fondo de color.' : `Animación: ${sinDibujo.size} escenas no se pudieron dibujar y quedaron con fondo de color.`);
     }
   }
   const ent = [], fil = [];
@@ -531,7 +613,8 @@ async function toma(e, i, receta, archivos, logo, intento = 0) {
   const cadena = vis.length > 1 ? `${vis.map((_c, j) => `[c${j}]`).join('')}concat=n=${vis.length}:v=1:a=0` : '[c0]null';
   fil.push(cadena + '[base]');
   let vid = '[base]';
-  if (logo) { ent.push('-loop', '1', '-i', logo); const il = n++; // Sin marco: un brillo blanco suave alrededor de la forma del logo (se lee sobre tomas oscuras o claras).
+  if (logo && SELLO) { ent.push('-loop', '1', '-i', SELLO); fil.push(`${vid}[${n++}:v]overlay=W-w-22:26:shortest=1[conlogo]`); vid = '[conlogo]'; }
+  else if (logo) { ent.push('-loop', '1', '-i', logo); const il = n++; // Sin marco: un brillo blanco suave alrededor de la forma del logo (se lee sobre tomas oscuras o claras).
     fil.push(`[${il}:v]scale='min(190,iw*1.5)':-2:flags=lanczos,format=rgba,pad=iw+28:ih+28:14:14:color=black@0,split=3[lgA][lgB][lgC]`,
       `[lgB]lutrgb=r=255:g=255:b=255,boxblur=4:1[h1]`, `[lgC]lutrgb=r=255:g=255:b=255,boxblur=10:1[h2]`, `[h2][h1]overlay[halo]`,
       `[halo][lgA]overlay=0:0[lg]`, `${vid}[lg]overlay=W-w-24:30:shortest=1[conlogo]`); vid = '[conlogo]'; }
@@ -798,9 +881,10 @@ async function principal() {
     const m = /^data:image\/(png|jpe?g|webp);base64,(.+)$/.exec(receta.logo);
     if (m) { logo = path.join(dir, 'logo.' + (m[1] === 'jpeg' ? 'jpg' : m[1])); fs.writeFileSync(logo, Buffer.from(m[2], 'base64')); }
   }
+  if (logo) SELLO = await selloLogo(logo, (receta.cierre || {}).titulo || '');
   // Videos animados o mixtos: las escenas sin clip se dibujan (si el gestor no mandó el plano de la escena, uno sensato).
   if ((receta.origen === 'animado' || receta.origen === 'mixto') && ANIM) receta.escenas.forEach((e, i) => {
-    if (!e.anim) e.anim = ANIM.normalizarAnim({}, i, receta.escenas.length, e.texto);
+    e.anim = ANIM.normalizarAnim(e.anim || {}, i, receta.escenas.length, e.texto);
   });
   await prepararVoces();
   const partes = [];
