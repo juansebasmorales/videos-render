@@ -172,8 +172,8 @@ async function vozEdge(texto, n) {
   return null;
 }
 /* ---------- Whisper: el "oído" que dice en qué momento exacto se dice cada palabra ----------
-   faster-whisper (libre, MIT), modelo "small" (bueno en español), en la CPU de GitHub. Se le da el guion como pista, así reconoce bien
-   las palabras; solo se usan sus tiempos (el texto de los subtítulos es siempre el del guion). Si no se puede instalar
+   faster-whisper (libre, MIT), modelo "small" (bueno en español), en la CPU de GitHub. Solo escucha; luego sus palabras se emparejan
+   con las del guion y se usan sus tiempos (el texto de los subtítulos es siempre el del guion). Si no se puede instalar
    o falla, los tiempos se calculan con los silencios de la voz (como antes). */
 const PY_WHISPER = `import json, sys
 import numpy as np
@@ -182,7 +182,8 @@ crudo, salida, pista = sys.argv[1:4]
 # El audio llega ya decodificado (16 kHz, mono, float32): así no depende de la librería PyAV para leerlo.
 audio = np.fromfile(crudo, dtype=np.float32)
 m = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=4)
-segs, _ = m.transcribe(audio, language="es", word_timestamps=True, initial_prompt=pista[:900], beam_size=5, condition_on_previous_text=False, vad_filter=False)
+# Sin "pista" (initial_prompt): con el guion como pista, Whisper repite el texto en vez de escuchar.
+segs, _ = m.transcribe(audio, language="es", word_timestamps=True, beam_size=5, condition_on_previous_text=False, vad_filter=False)
 pal = []
 for s in segs:
     for w in (s.words or []):
