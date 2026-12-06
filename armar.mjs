@@ -566,7 +566,8 @@ async function selloLogo(logo, nombre) {
 async function toma(e, i, receta, archivos, logo, intento = 0) {
   const v = receta.voz && e.voz ? await voz(e.voz, i) : null;
   // Un poco de aire al final para la transición (la voz empieza a los 0,2 s).
-  const dur = Math.min(40, Math.max(e.seg, v ? v.dur + 0.2 + TRANSICION + 0.25 : 0));
+  // Con voz, la escena dura lo que dura su voz (más un respiro para la transición): así el video nunca se queda callado.
+  const dur = Math.min(40, v ? Math.max(2.2, v.dur + 0.2 + TRANSICION + 0.25) : e.seg);
   let vis = e.usarAnim ? [] : (e.clips && e.clips.length ? e.clips : e.archivo ? [e.archivo] : []).map((c) => ({ ...c, a: archivos.get(c.url) })).filter((c) => c.a);
   // Escena animada en 3D: la dibuja animado.mjs con Chrome, del largo exacto de la escena (ya con su título adentro).
   let animada = false;
