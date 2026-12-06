@@ -32,7 +32,7 @@ async function llamar(accion, extra = {}) {
   if (CLAVE) { h.apikey = CLAVE; h.authorization = 'Bearer ' + CLAVE; }
   const r = await fetch(URL_FUNCION, { method: 'POST', headers: h, body: JSON.stringify({ accion, trabajo: TRABAJO, token: TOKEN, ...extra }) });
   const d = await r.json().catch(() => ({}));
-  if (!d.ok && !['render_voz', 'render_stock', 'render_veo', 'render_veo_estado'].includes(accion)) throw new Error(d.motivo || `El gestor respondió ${r.status} a ${accion}`);
+  if (!d.ok && !['render_voz', 'render_stock', 'render_veo', 'render_veo_estado', 'render_imagen'].includes(accion)) throw new Error(d.motivo || `El gestor respondió ${r.status} a ${accion}`);
   return d;
 }
 function correr(cmd, args, ms = 0) {
@@ -573,7 +573,7 @@ async function toma(e, i, receta, archivos, logo, intento = 0) {
   let animada = false;
   if (!vis.length && e.anim && ANIM && ANIM.chromeDisponible()) {
     // Si el plano de la escena falla, se intenta otra vez con un plano sencillo y seguro (mismo título) antes de dejar color.
-    const planos = [ANIM.normalizarAnim(e.anim, i, receta.escenas.length, e.texto), ANIM.normalizarAnim({ titulo: e.anim.titulo }, i, receta.escenas.length, e.texto)];
+    const planos = [ANIM.normalizarAnim(e.anim, i, receta.escenas.length, e.texto), ANIM.normalizarAnim({ titulo: e.anim.titulo, estilo: e.anim.estilo }, i, receta.escenas.length, e.texto)];
     for (let p = 0; p < planos.length && !animada; p++) {
       try {
         const fa = path.join(dir, `anim${String(i).padStart(2, '0')}-${intento}-${p}.mp4`);
@@ -842,6 +842,21 @@ async function principal() {
       const r = await llamar('render_stock', { consulta: e.buscar, n: i });
       if (r.ok) e.archivo = { url: r.url, tipo: r.tipo }; else if (!avisos.some((x) => x.startsWith('Stock'))) avisos.push('Stock: ' + (r.motivo || 'sin resultados') + ' Esa escena quedó con fondo de color.');
     }
+  } else if (receta.origen === 'ilustrado') {
+    // Ilustrado con IA: Google dibuja cada escena. La primera sale sola y sirve de referencia (mismo personaje y estilo)
+    // para las demás, que se piden de a 3 a la vez.
+    let ref = '';
+    const dibujar = async (e, n) => {
+      log(`Dibujando la escena ${n + 1} con IA…`);
+      const r = await llamar('render_imagen', { prompt: e.prompt_img || e.se_ve || e.texto, n, referencia: ref });
+      if (r.ok) { e.archivo = { url: r.url, tipo: r.tipo }; e.ilustrada = r.ruta; extras.push(r.ruta); return r.ruta; }
+      if (!avisos.some((x) => x.startsWith('Dibujo con IA'))) avisos.push('Dibujo con IA: ' + (r.motivo || 'no respondió') + ' Esa escena quedó con fondo de color.');
+      return '';
+    };
+    const conIndice = receta.escenas.map((e, n) => ({ e, n })).filter((x) => !x.e.archivo);
+    if (conIndice.length) ref = await dibujar(conIndice[0].e, conIndice[0].n);
+    for (let i = 1; i < conIndice.length; i += 3) await Promise.all(conIndice.slice(i, i + 3).map((x) => dibujar(x.e, x.n)));
+    receta.refIlustrado = ref;
   } else if (receta.origen === 'ia') {
     // Se piden todas las escenas a la vez y se espera a que Google las termine (cada una tarda 1 a 3 minutos).
     const ops = [];
@@ -895,14 +910,20 @@ async function principal() {
   let { final, dur, inicios } = await ensamblar(partes, c, 0);
   // Revisión final: la IA mira fotos del video terminado (muñecos, manos, piezas, textos). Si una escena animada se ve
   // rara, se vuelve a dibujar más sencilla; si una toma de stock no tiene que ver (en "Mixto"), se cambia por animación.
-  if (ANIM && (partes.some((p) => p.animada) || receta.origen === 'mixto')) {
+  const ilustrado = receta.origen === 'ilustrado';
+  if ((ANIM && (partes.some((p) => p.animada) || receta.origen === 'mixto')) || ilustrado) {
     const malas = await revisarVideo(final, inicios, partes, dur);
-    const arreglar = malas.filter((m) => partes[m.n] && !partes[m.n].cierre && (partes[m.n].animada || (receta.origen === 'mixto' && receta.escenas[m.n].anim)));
+    const arreglar = malas.filter((m) => partes[m.n] && !partes[m.n].cierre && (partes[m.n].animada || (receta.origen === 'mixto' && receta.escenas[m.n].anim) || (ilustrado && receta.escenas[m.n].ilustrada)));
     if (arreglar.length) {
       for (const m of arreglar) {
         const e = receta.escenas[m.n];
         log(`Volviendo a dibujar la escena ${m.n + 1}: ${m.problema}`);
-        if (partes[m.n].animada) e.anim = { ...e.anim, ...ANIM.variante(e.anim, m.problema) }; else e.usarAnim = true;
+        if (ilustrado) {
+          // Se pide el dibujo otra vez diciéndole a Google qué se veía mal (mismo personaje de referencia).
+          const r = await llamar('render_imagen', { prompt: e.prompt_img || e.se_ve, n: m.n, referencia: receta.refIlustrado || '', corregir: m.problema });
+          if (r.ok) { extras.push(r.ruta); e.archivo = { url: r.url, tipo: r.tipo }; archivos.set(r.url, { f: await bajar(r.url, `clip-r${m.n}.img`), audio: false }); }
+          else continue;
+        } else if (partes[m.n].animada) e.anim = { ...e.anim, ...ANIM.variante(e.anim, m.problema) }; else e.usarAnim = true;
         partes[m.n] = await toma(e, m.n, receta, archivos, logo, 1);
       }
       ({ final, dur, inicios } = await ensamblar(partes, c, 1));
