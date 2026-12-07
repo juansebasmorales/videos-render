@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 
 export const PLANTILLAS = ['presenta', 'problema', 'por_dentro', 'paso', 'antes_despues', 'lista', 'dato', 'celebra'];
 // Solo en el estilo plano (2D redondeado). En cubitos se cambian por la más parecida.
-export const PLANTILLAS_PLANO = ['reloj', 'grafica', 'comparar', 'festejo'];
+export const PLANTILLAS_PLANO = ['reloj', 'grafica', 'comparar', 'festejo', 'libre'];
 export const TEMAS = ['velitas', 'navidad', 'ano_nuevo', 'corazones', 'flores', 'globos', 'halloween', 'bandera', 'padre'];
 export const EQUIPOS = {
   portatil: ['tapa', 'ventilador', 'pasta', 'disipador', 'ram', 'disco', 'bateria', 'placa', 'pantalla', 'teclado'],
@@ -34,7 +34,7 @@ const SINONIMOS = {
   pieza: { pasta_termica: 'pasta', ventilador_cpu: 'ventilador', fan: 'ventilador', memoria: 'ram', memoria_ram: 'ram', ssd: 'disco', disco_duro: 'disco', hdd: 'disco',
     pila: 'bateria', board: 'placa', board_madre: 'placa', placa_madre: 'placa', motherboard: 'placa', tarjeta_madre: 'placa', tarjeta_grafica: 'grafica', gpu: 'grafica',
     fuente_de_poder: 'fuente', cartucho: 'tinta', cartuchos: 'tinta', disipador_de_calor: 'disipador', carcasa: 'tapa', tapa_inferior: 'tapa', mando: 'control' },
-  plantilla: { fiesta: 'festejo', saludo: 'festejo', festivo: 'festejo', celebracion_fecha: 'festejo', presentacion: 'presenta', por_dentro_del_equipo: 'por_dentro', pasos: 'paso', antes_y_despues: 'antes_despues', datos: 'dato', celebracion: 'celebra',
+  plantilla: { dibujo: 'libre', dibujo_libre: 'libre', personalizado: 'libre', nuevo: 'libre', fiesta: 'festejo', saludo: 'festejo', festivo: 'festejo', celebracion_fecha: 'festejo', presentacion: 'presenta', por_dentro_del_equipo: 'por_dentro', pasos: 'paso', antes_y_despues: 'antes_despues', datos: 'dato', celebracion: 'celebra',
     tiempo: 'reloj', cronometro: 'reloj', grafico: 'grafica', barras: 'grafica', comparacion: 'comparar', versus: 'comparar', vs: 'comparar' },
   mascota: { senalar: 'senala', saludar: 'saluda', reparar: 'repara', celebrar: 'celebra', preocupada: 'preocupado', sin_mascota: 'ninguna', no: 'ninguna' },
 };
@@ -45,7 +45,9 @@ export function normalizarAnim(a, i = 0, n = 1, texto = '') {
   a.equipo = SINONIMOS.equipo[a.equipo] || a.equipo; a.pieza = SINONIMOS.pieza[a.pieza] || a.pieza;
   a.plantilla = SINONIMOS.plantilla[a.plantilla] || a.plantilla; a.mascota = SINONIMOS.mascota[a.mascota] || a.mascota;
   const plano = clave(a.estilo) === 'plano';
-  if (!plano && PLANTILLAS_PLANO.includes(a.plantilla)) a.plantilla = a.plantilla === 'reloj' ? 'dato' : a.plantilla === 'festejo' ? 'celebra' : 'antes_despues';
+  if (!plano && PLANTILLAS_PLANO.includes(a.plantilla)) a.plantilla = a.plantilla === 'reloj' ? 'dato' : (a.plantilla === 'festejo' || a.plantilla === 'libre') ? 'celebra' : 'antes_despues';
+  // Dibujo libre sin SVG (la IA no lo entregó): se usa la escena festiva o la presentación.
+  if (a.plantilla === 'libre' && !/^<svg[\s>]/i.test(String(a.svg || '').trim())) a.plantilla = a.tema ? 'festejo' : 'presenta';
   const equipo = EQUIPOS[a.equipo] ? a.equipo : 'portatil';
   let plantilla = PLANTILLAS.includes(a.plantilla) || (plano && PLANTILLAS_PLANO.includes(a.plantilla)) ? a.plantilla : (i === 0 ? 'problema' : i === n - 1 ? 'celebra' : 'por_dentro');
   const pieza = EQUIPOS[equipo].includes(a.pieza) ? a.pieza : (equipo === 'impresora' ? 'cabezal' : 'ventilador');
@@ -54,7 +56,8 @@ export function normalizarAnim(a, i = 0, n = 1, texto = '') {
   if (plantilla === 'lista' && items.length < 2) plantilla = 'presenta';
   return {
     estilo: plano ? 'plano' : 'cubos', plantilla, equipo, pieza,
-    tema: TEMAS.includes(clave(a.tema)) ? clave(a.tema) : 'globos', vista: Math.max(0, Number(a.vista) || i), semilla: Math.max(0, Math.floor(Number(a.semilla) || 0)),
+    svg: plantilla === 'libre' ? String(a.svg || '').slice(0, 40000) : '', dibujo: corto(a.dibujo, 400),
+    tema: TEMAS.includes(clave(a.tema)) ? clave(a.tema) : (a.tema ? 'globos' : ''), vista: Math.max(0, Number(a.vista) || i), semilla: Math.max(0, Math.floor(Number(a.semilla) || 0)),
     accion: ACCIONES.includes(a.accion) ? a.accion : (plantilla === 'paso' ? 'limpiar' : plantilla === 'problema' ? 'falla' : 'mostrar'),
     mascota: POSES.includes(a.mascota) ? a.mascota : ({ festejo: 'saluda', presenta: 'saluda', problema: 'preocupado', celebra: 'celebra', antes_despues: 'celebra', lista: 'senala', dato: 'senala' })[plantilla] || 'senala',
     titulo: corto(a.titulo || texto, 60), etiqueta: corto(a.etiqueta, 30), sub: corto(a.sub, 44),
@@ -67,6 +70,7 @@ export function normalizarAnim(a, i = 0, n = 1, texto = '') {
 export function variante(a, problema = '') {
   const p = String(problema).toLowerCase(), v = {};
   if (a.plantilla === 'festejo') return { mascota: 'ninguna', vista: (Number(a.vista) || 0) + 1 }; // otra composición de la misma fiesta
+  if (a.plantilla === 'libre') return { plantilla: a.tema ? 'festejo' : 'presenta', svg: '' }; // el dibujo libre salió mal: escena segura
   if (/mu[ñn]eco|mascota|personaje|mano|brazo|cara|cabeza|pierna|persona|cuerpo/.test(p)) v.mascota = a.plantilla === 'lista' || a.plantilla === 'dato' ? 'senala' : 'ninguna';
   if (/texto|t[ií]tulo|etiqueta|letra|cortad|tapa|encima|superpuest/.test(p)) { v.etiqueta = ''; v.sub = ''; }
   if (/pieza|flota|raro|extra|deform|fuera de lugar|no se entiende|confus|no coincide|no tiene que ver/.test(p)) {
@@ -415,9 +419,10 @@ function texto(t, x, y, px, c, al) { ctx.font = fuente(px); ctx.fillStyle = c; c
 function textoCabe(t, x, y, px, c, ancho) { ctx.font = fuente(px); const w = ctx.measureText(t).width; if (w > ancho) px = Math.floor(px * ancho / w); texto(t, x, y, px, c); }
 const GIROS = [0, 28, -26, 52, -48, 80, 160];
 function fondoPlano(t, pl) {
-  const c = pl === 'festejo' ? (PAL_FIESTA[S.anim.tema] || PAL_FIESTA.globos) : (PAL[pl] || PAL.presenta);
+  const fiesta = pl === 'festejo' || (pl === 'libre' && !!S.anim.tema);
+  const c = fiesta ? (PAL_FIESTA[S.anim.tema] || PAL_FIESTA.globos) : pl === 'libre' ? PAL[['presenta', 'por_dentro', 'reloj', 'lista', 'grafica'][SEM % 5]] : (PAL[pl] || PAL.presenta);
   // Cada video cambia el tono de los fondos (no los de las fiestas: esos van con los colores de la fecha).
-  ctx.save(); if (pl !== 'festejo' && SEM) ctx.filter = 'hue-rotate(' + GIROS[SEM % GIROS.length] + 'deg)';
+  ctx.save(); if (!fiesta && SEM) ctx.filter = 'hue-rotate(' + GIROS[SEM % GIROS.length] + 'deg)';
   const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, c[0]); g.addColorStop(1, c[1]); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
   ctx.restore();
   // Y el dibujo del fondo: manchas, rayas, puntos o rayos.
@@ -855,6 +860,51 @@ function festejo(a, t, u) {
   return [540, 700];
 }
 
+
+/* ----- Dibujo libre: un SVG que la IA dibujó para esta escena; el gestor lo anima ----- */
+const CLASES_ANIM = ['flota', 'pulso', 'gira', 'brilla', 'balancea'];
+let LIBRE = { fuente: '', listo: '' };
+function prepararSvg(fuente) {
+  if (LIBRE.fuente === fuente) return LIBRE.listo;
+  let listo = '';
+  try {
+    const doc = new DOMParser().parseFromString(fuente, 'image/svg+xml');
+    const svg = doc.documentElement;
+    if (svg && svg.nodeName.toLowerCase() === 'svg' && !doc.querySelector('parsererror')) {
+      // Seguridad (otra vez, por si acaso): fuera scripts, objetos, imágenes, enlaces y eventos.
+      doc.querySelectorAll('script,foreignObject,iframe,object,embed,image,a,text,use,style,audio,video').forEach((n) => n.remove());
+      doc.querySelectorAll('*').forEach((n) => { for (const at of [...n.attributes]) if (/^on|href$|^src$/i.test(at.name) || /javascript:|data:/i.test(at.value)) n.removeAttribute(at.name); });
+      // Un grupo animado con su propio "transform" se envuelve, para que la animación no lo mueva de sitio.
+      doc.querySelectorAll(CLASES_ANIM.map((c) => '.' + c).join(',')).forEach((n, i) => {
+        const c = CLASES_ANIM.find((k) => n.classList.contains(k));
+        const w = doc.createElementNS('http://www.w3.org/2000/svg', 'g');
+        w.setAttribute('class', 'an-' + c + ' f' + (i % 3)); n.classList.remove(c);
+        n.parentNode.insertBefore(w, n); w.appendChild(n);
+      });
+      svg.setAttribute('width', '1080'); svg.setAttribute('height', '760'); svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+      listo = new XMLSerializer().serializeToString(svg);
+    }
+  } catch (_e) { listo = ''; }
+  LIBRE = { fuente, listo };
+  return listo;
+}
+function dibujoLibre(a, t, u) {
+  const svg = prepararSvg(String(a.svg || ''));
+  if (!svg) return '';
+  const k = (f) => Math.sin(t * 2.2 + f * 2.1);
+  let css = '.libre g{transform-box:fill-box;transform-origin:center}';
+  for (let f = 0; f < 3; f++) {
+    css += '.an-flota.f' + f + '{transform:translateY(' + (k(f) * 16).toFixed(1) + 'px)}' +
+      '.an-pulso.f' + f + '{transform:scale(' + (1 + 0.07 * Math.sin(t * 5 + f)).toFixed(3) + ')}' +
+      '.an-gira.f' + f + '{transform:rotate(' + ((t * 80 + f * 40) % 360).toFixed(1) + 'deg)}' +
+      '.an-brilla.f' + f + '{opacity:' + (0.55 + 0.45 * Math.abs(Math.sin(t * 3 + f))).toFixed(2) + '}' +
+      '.an-balancea.f' + f + '{transform:rotate(' + (Math.sin(t * 2.4 + f) * 7).toFixed(1) + 'deg)}';
+  }
+  const e = back(clamp(t / 0.6)), z = 1 + 0.04 * u; // entra con un pequeño rebote y se acerca despacio
+  return '<style>' + css + '</style><div class="libre" style="position:absolute;left:0;top:510px;width:1080px;height:760px;opacity:' + clamp(t * 3) +
+    ';transform:scale(' + (0.85 + 0.15 * e) * z + ');transform-origin:540px 760px">' + svg + '</div>';
+}
+
 /* ----- La escena en estilo plano ----- */
 function renderPlano(a, t, u) {
   ctx.clearRect(0, 0, W, H);
@@ -873,6 +923,8 @@ function renderPlano(a, t, u) {
   } else if (a.plantilla === 'grafica') {
     ancla = grafica(a, t, u);
     if (a.medida) s += '<div class="paso" style="top:560px;opacity:' + clamp(u * 5) + '">' + esc(a.medida.toUpperCase()) + '</div>';
+  } else if (a.plantilla === 'libre') {
+    piso(1240); s += dibujoLibre(a, t, u); ancla = [540, 700];
   } else if (a.plantilla === 'festejo') {
     ancla = festejo(a, t, u);
   } else if (a.plantilla === 'comparar') {
