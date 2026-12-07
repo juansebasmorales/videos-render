@@ -11,7 +11,8 @@ import { spawn } from 'node:child_process';
 
 export const PLANTILLAS = ['presenta', 'problema', 'por_dentro', 'paso', 'antes_despues', 'lista', 'dato', 'celebra'];
 // Solo en el estilo plano (2D redondeado). En cubitos se cambian por la más parecida.
-export const PLANTILLAS_PLANO = ['reloj', 'grafica', 'comparar'];
+export const PLANTILLAS_PLANO = ['reloj', 'grafica', 'comparar', 'festejo'];
+export const TEMAS = ['velitas', 'navidad', 'ano_nuevo', 'corazones', 'flores', 'globos', 'halloween', 'bandera', 'padre'];
 export const EQUIPOS = {
   portatil: ['tapa', 'ventilador', 'pasta', 'disipador', 'ram', 'disco', 'bateria', 'placa', 'pantalla', 'teclado'],
   pc: ['tapa', 'ventilador', 'pasta', 'disipador', 'ram', 'disco', 'fuente', 'grafica', 'placa'],
@@ -33,7 +34,7 @@ const SINONIMOS = {
   pieza: { pasta_termica: 'pasta', ventilador_cpu: 'ventilador', fan: 'ventilador', memoria: 'ram', memoria_ram: 'ram', ssd: 'disco', disco_duro: 'disco', hdd: 'disco',
     pila: 'bateria', board: 'placa', board_madre: 'placa', placa_madre: 'placa', motherboard: 'placa', tarjeta_madre: 'placa', tarjeta_grafica: 'grafica', gpu: 'grafica',
     fuente_de_poder: 'fuente', cartucho: 'tinta', cartuchos: 'tinta', disipador_de_calor: 'disipador', carcasa: 'tapa', tapa_inferior: 'tapa', mando: 'control' },
-  plantilla: { presentacion: 'presenta', por_dentro_del_equipo: 'por_dentro', pasos: 'paso', antes_y_despues: 'antes_despues', datos: 'dato', celebracion: 'celebra',
+  plantilla: { fiesta: 'festejo', saludo: 'festejo', festivo: 'festejo', celebracion_fecha: 'festejo', presentacion: 'presenta', por_dentro_del_equipo: 'por_dentro', pasos: 'paso', antes_y_despues: 'antes_despues', datos: 'dato', celebracion: 'celebra',
     tiempo: 'reloj', cronometro: 'reloj', grafico: 'grafica', barras: 'grafica', comparacion: 'comparar', versus: 'comparar', vs: 'comparar' },
   mascota: { senalar: 'senala', saludar: 'saluda', reparar: 'repara', celebrar: 'celebra', preocupada: 'preocupado', sin_mascota: 'ninguna', no: 'ninguna' },
 };
@@ -44,7 +45,7 @@ export function normalizarAnim(a, i = 0, n = 1, texto = '') {
   a.equipo = SINONIMOS.equipo[a.equipo] || a.equipo; a.pieza = SINONIMOS.pieza[a.pieza] || a.pieza;
   a.plantilla = SINONIMOS.plantilla[a.plantilla] || a.plantilla; a.mascota = SINONIMOS.mascota[a.mascota] || a.mascota;
   const plano = clave(a.estilo) === 'plano';
-  if (!plano && PLANTILLAS_PLANO.includes(a.plantilla)) a.plantilla = a.plantilla === 'reloj' ? 'dato' : 'antes_despues';
+  if (!plano && PLANTILLAS_PLANO.includes(a.plantilla)) a.plantilla = a.plantilla === 'reloj' ? 'dato' : a.plantilla === 'festejo' ? 'celebra' : 'antes_despues';
   const equipo = EQUIPOS[a.equipo] ? a.equipo : 'portatil';
   let plantilla = PLANTILLAS.includes(a.plantilla) || (plano && PLANTILLAS_PLANO.includes(a.plantilla)) ? a.plantilla : (i === 0 ? 'problema' : i === n - 1 ? 'celebra' : 'por_dentro');
   const pieza = EQUIPOS[equipo].includes(a.pieza) ? a.pieza : (equipo === 'impresora' ? 'cabezal' : 'ventilador');
@@ -53,8 +54,9 @@ export function normalizarAnim(a, i = 0, n = 1, texto = '') {
   if (plantilla === 'lista' && items.length < 2) plantilla = 'presenta';
   return {
     estilo: plano ? 'plano' : 'cubos', plantilla, equipo, pieza,
+    tema: TEMAS.includes(clave(a.tema)) ? clave(a.tema) : 'globos', vista: Math.max(0, Number(a.vista) || i), semilla: Math.max(0, Math.floor(Number(a.semilla) || 0)),
     accion: ACCIONES.includes(a.accion) ? a.accion : (plantilla === 'paso' ? 'limpiar' : plantilla === 'problema' ? 'falla' : 'mostrar'),
-    mascota: POSES.includes(a.mascota) ? a.mascota : ({ presenta: 'saluda', problema: 'preocupado', celebra: 'celebra', antes_despues: 'celebra', lista: 'senala', dato: 'senala' })[plantilla] || 'senala',
+    mascota: POSES.includes(a.mascota) ? a.mascota : ({ festejo: 'saluda', presenta: 'saluda', problema: 'preocupado', celebra: 'celebra', antes_despues: 'celebra', lista: 'senala', dato: 'senala' })[plantilla] || 'senala',
     titulo: corto(a.titulo || texto, 60), etiqueta: corto(a.etiqueta, 30), sub: corto(a.sub, 44),
     paso: Math.max(1, Math.min(9, Number(a.paso) || 1)), total: Math.max(1, Math.min(9, Number(a.total) || 1)),
     items, valor: corto(a.valor, 10), antes: corto(a.antes, 10), despues: corto(a.despues, 10), medida: corto(a.medida, 18),
@@ -64,6 +66,7 @@ export function normalizarAnim(a, i = 0, n = 1, texto = '') {
 // Una versión más sencilla de la escena, según lo que la revisión vio raro.
 export function variante(a, problema = '') {
   const p = String(problema).toLowerCase(), v = {};
+  if (a.plantilla === 'festejo') return { mascota: 'ninguna', vista: (Number(a.vista) || 0) + 1 }; // otra composición de la misma fiesta
   if (/mu[ñn]eco|mascota|personaje|mano|brazo|cara|cabeza|pierna|persona|cuerpo/.test(p)) v.mascota = a.plantilla === 'lista' || a.plantilla === 'dato' ? 'senala' : 'ninguna';
   if (/texto|t[ií]tulo|etiqueta|letra|cortad|tapa|encima|superpuest/.test(p)) { v.etiqueta = ''; v.sub = ''; }
   if (/pieza|flota|raro|extra|deform|fuera de lugar|no se entiende|confus|no coincide|no tiene que ver/.test(p)) {
@@ -115,7 +118,9 @@ const out = (x) => 1 - Math.pow(1 - clamp(x), 3);
 const back = (x) => { x = clamp(x); const c1 = 1.9, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
 const lerp = (a, b, x) => a + (b - a) * x;
 const hex = (c) => [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)];
-const rnd = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+let GORRO = false; // gorro de Navidad para el técnico
+let SEM = 0; // semilla del video: cambia fondos, adornos y partículas de un video a otro
+const rnd = (i) => { const x = Math.sin((i + SEM * 0.618) * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 function rotX(p, a) { const c = Math.cos(a), s = Math.sin(a); return [p[0], p[1] * c - p[2] * s, p[1] * s + p[2] * c]; }
 function rotY(p, a) { const c = Math.cos(a), s = Math.sin(a); return [p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c]; }
@@ -408,9 +413,18 @@ function trazo(c, w) { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.lineCap = 'ro
 function sombraP(x, y, w) { ctx.save(); ctx.fillStyle = 'rgba(0,0,0,0.2)'; ctx.beginPath(); ctx.ellipse(x, y, w, w * 0.15, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore(); }
 function texto(t, x, y, px, c, al) { ctx.font = fuente(px); ctx.fillStyle = c; ctx.textAlign = al || 'center'; ctx.textBaseline = 'middle'; ctx.fillText(t, x, y); }
 function textoCabe(t, x, y, px, c, ancho) { ctx.font = fuente(px); const w = ctx.measureText(t).width; if (w > ancho) px = Math.floor(px * ancho / w); texto(t, x, y, px, c); }
+const GIROS = [0, 28, -26, 52, -48, 80, 160];
 function fondoPlano(t, pl) {
-  const c = PAL[pl] || PAL.presenta;
+  const c = pl === 'festejo' ? (PAL_FIESTA[S.anim.tema] || PAL_FIESTA.globos) : (PAL[pl] || PAL.presenta);
+  // Cada video cambia el tono de los fondos (no los de las fiestas: esos van con los colores de la fecha).
+  ctx.save(); if (pl !== 'festejo' && SEM) ctx.filter = 'hue-rotate(' + GIROS[SEM % GIROS.length] + 'deg)';
   const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, c[0]); g.addColorStop(1, c[1]); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.restore();
+  // Y el dibujo del fondo: manchas, rayas, puntos o rayos.
+  const tipo = Math.floor(SEM / 3) % 4;
+  if (tipo === 1) { ctx.save(); ctx.globalAlpha = 0.06; ctx.translate(540, 960); ctx.rotate(-0.5); for (let i = -14; i < 14; i++) rrf(i * 150 + ((t * 20) % 150), -1400, 60, 2800, 30, '#fff'); ctx.restore(); }
+  else if (tipo === 2) { for (let yy = 300; yy < H; yy += 70) for (let xx = (yy / 70) % 2 ? 35 : 0; xx < W; xx += 70) circ(xx, yy + Math.sin(t + xx * 0.01) * 4, 4, 'rgba(255,255,255,0.08)'); }
+  else if (tipo === 3) { ctx.save(); ctx.translate(540, 900); ctx.rotate(t * 0.08); ctx.fillStyle = 'rgba(255,255,255,0.05)'; for (let i = 0; i < 12; i++) { ctx.rotate(Math.PI / 6); ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(1400, -160); ctx.lineTo(1400, 160); ctx.closePath(); ctx.fill(); } ctx.restore(); }
   for (let i = 0; i < 8; i++) { const x = rnd(i) * W + Math.sin(t * 0.4 + i) * 40, y = 260 + rnd(i + 9) * 1500 + Math.cos(t * 0.3 + i * 2) * 30, r = 80 + rnd(i + 4) * 210;
     circ(x, y, r, 'rgba(255,255,255,' + (0.035 + rnd(i + 2) * 0.05).toFixed(3) + ')'); }
   for (let i = 0; i < 14; i++) { const x = rnd(i + 30) * W, y = 300 + ((rnd(i + 40) * 1300 - t * 25 * (0.5 + rnd(i))) % 1300 + 1300) % 1300; circ(x, y, 4 + rnd(i + 50) * 5, 'rgba(255,255,255,0.18)'); }
@@ -453,6 +467,8 @@ function persona(x, y, s, pose, t, animo) {
   ctx.beginPath(); ctx.arc(0, -486, 101, Math.PI, 0); ctx.closePath(); ctx.fillStyle = COL.gorra; ctx.fill();
   rrf(20, -500, 128, 28, 14, COL.gorra);
   circ(0, -560, 12, 'rgba(255,255,255,0.5)');
+  if (GORRO) { ctx.beginPath(); ctx.moveTo(-104, -490); ctx.quadraticCurveTo(-10, -720, 160, -610); ctx.lineTo(104, -490); ctx.closePath(); ctx.fillStyle = '#e0242b'; ctx.fill();
+    rrf(-112, -520, 224, 44, 22, '#ffffff'); circ(160, -610, 28, '#ffffff'); }
   // ojos (parpadean)
   const parpadeo = (t % 3.3) < 0.12 ? 0.2 : 1;
   for (const ox of [-33, 33]) { ctx.beginPath(); ctx.ellipse(ox, -462, 11, 15 * parpadeo, 0, 0, Math.PI * 2); ctx.fillStyle = '#1d2238'; ctx.fill(); if (parpadeo > 0.5) circ(ox + 4, -468, 4, '#fff'); }
@@ -711,6 +727,131 @@ function aro(a, t, u) {
   return [cx + 160, cy - 160];
 }
 
+/* ===================== Escenas festivas (videos de saludo) ===================== */
+const PAL_FIESTA = { velitas: ['#1d2370', '#07081f'], navidad: ['#127a52', '#06301f'], ano_nuevo: ['#2a1d6b', '#06041a'], corazones: ['#d6336c', '#5c0d2c'],
+  flores: ['#e2629f', '#6e1f48'], globos: ['#2f8fe0', '#0f356a'], halloween: ['#d9621f', '#2e0f04'], bandera: ['#2050c4', '#0b1f52'], padre: ['#2a5bd7', '#0e2459'] };
+function llama(x, y, s, t, i) {
+  const f = 1 + 0.12 * Math.sin(t * 13 + i * 1.7) + 0.06 * Math.sin(t * 29 + i), dx = Math.sin(t * 7 + i) * 3 * s;
+  const g = ctx.createRadialGradient(x, y - 12 * s, 0, x, y - 12 * s, 110 * s * f); g.addColorStop(0, 'rgba(255,200,90,0.55)'); g.addColorStop(1, 'rgba(255,200,90,0)');
+  ctx.fillStyle = g; ctx.fillRect(x - 120 * s, y - 130 * s, 240 * s, 240 * s);
+  ctx.beginPath(); ctx.moveTo(x + dx, y - 46 * s * f); ctx.quadraticCurveTo(x + 20 * s, y - 8 * s, x, y + 8 * s); ctx.quadraticCurveTo(x - 20 * s, y - 8 * s, x + dx, y - 46 * s * f); ctx.fillStyle = '#ffa41c'; ctx.fill();
+  ctx.beginPath(); ctx.moveTo(x + dx * 0.6, y - 26 * s * f); ctx.quadraticCurveTo(x + 9 * s, y - 2 * s, x, y + 5 * s); ctx.quadraticCurveTo(x - 9 * s, y - 2 * s, x + dx * 0.6, y - 26 * s * f); ctx.fillStyle = '#fff3b0'; ctx.fill();
+}
+function vela(x, y, h, s, c, t, i) {
+  rrf(x - 15 * s, y - h, 30 * s, h, 12 * s, c);
+  rrf(x - 15 * s, y - h, 9 * s, h, 6 * s, 'rgba(255,255,255,0.35)');
+  ctx.beginPath(); ctx.moveTo(x, y - h); ctx.lineTo(x, y - h - 10 * s); trazo('#333', 3 * s);
+  llama(x, y - h - 12 * s, s, t, i);
+}
+function farol(x, y, s, c, t, i) {
+  const a = Math.sin(t * 1.3 + i) * 0.08;
+  ctx.save(); ctx.translate(x, 470); ctx.rotate(a); const yy = y - 470;
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, yy - 66 * s); trazo('rgba(255,255,255,0.5)', 3);
+  const g = ctx.createRadialGradient(0, yy, 0, 0, yy, 140 * s); g.addColorStop(0, 'rgba(255,190,90,0.45)'); g.addColorStop(1, 'rgba(255,190,90,0)'); ctx.fillStyle = g; ctx.fillRect(-150 * s, yy - 150 * s, 300 * s, 300 * s);
+  ctx.beginPath(); ctx.ellipse(0, yy, 54 * s, 68 * s, 0, 0, Math.PI * 2); ctx.fillStyle = c; ctx.fill();
+  for (const k of [-0.55, 0, 0.55]) { ctx.beginPath(); ctx.ellipse(0, yy, 54 * s * Math.abs(k), 68 * s, 0, 0, Math.PI * 2); trazo('rgba(0,0,0,0.18)', 3); }
+  ctx.beginPath(); ctx.ellipse(0, yy, 30 * s, 40 * s, 0, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,240,180,0.45)'; ctx.fill();
+  rrf(-26 * s, yy - 76 * s, 52 * s, 14 * s, 6 * s, '#3b2a1a'); rrf(-26 * s, yy + 62 * s, 52 * s, 14 * s, 6 * s, '#3b2a1a');
+  ctx.restore();
+}
+function arbol(x, y, s, t) {
+  rrf(x - 26 * s, y - 70 * s, 52 * s, 70 * s, 10 * s, '#7a4a25');
+  for (let k = 0; k < 3; k++) { const w = (260 - k * 60) * s, top = y - (70 + k * 120 + 190) * s, base = y - (60 + k * 120) * s;
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x + w / 2, base); ctx.lineTo(x - w / 2, base); ctx.closePath(); ctx.fillStyle = ['#1f9d5c', '#22ad66', '#27bd71'][k]; ctx.fill(); ctx.lineJoin = 'round'; trazo(['#1f9d5c', '#22ad66', '#27bd71'][k], 26 * s); }
+  const C = ['#ff4d4d', '#ffd400', '#5aa9ff', '#ff5dd0', '#ffffff'];
+  for (let i = 0; i < 16; i++) { const fy = 0.05 + rnd(i + 200) * 0.85, medio = (130 - fy * 95) * s, px = x + (rnd(i + 210) - 0.5) * 2 * medio * 0.8, py = y - (95 + fy * 380) * s;
+    const on = ((t * 2 + rnd(i + 220)) % 1) < 0.6; circ(px, py, (on ? 11 : 8) * s, on ? C[i % C.length] : 'rgba(255,255,255,0.25)'); }
+  estrella(x, y - 540 * s, (46 + Math.sin(t * 4) * 5) * s, '#FFD400');
+}
+function regalo(x, y, w, h, c, cinta) {
+  rrf(x - w / 2, y - h, w, h, 14, c); rrf(x - w / 2 - 8, y - h, w + 16, h * 0.24, 12, c);
+  rrf(x - 11, y - h, 22, h, 6, cinta); rrf(x - w / 2 - 8, y - h + h * 0.06, w + 16, 16, 6, cinta);
+  circ(x - 22, y - h - 14, 20, cinta); circ(x + 22, y - h - 14, 20, cinta); circ(x, y - h - 6, 10, cinta);
+}
+function nieve(t) { for (let i = 0; i < 46; i++) { const f = (t * (0.08 + rnd(i + 300) * 0.08) + rnd(i + 310)) % 1; circ(rnd(i + 320) * W + Math.sin(t + i) * 25, 380 + f * 1000, 4 + rnd(i + 330) * 7, 'rgba(255,255,255,0.85)'); } }
+function fuegos(t, n) {
+  const C = ['#ffd400', '#ff5d8f', '#5aa9ff', '#3ddc84', '#ffffff', '#ff9f1c'];
+  for (let k = 0; k < n; k++) { const per = 1.7, q = t + k * 0.57, ciclo = Math.floor(q / per), p = (q % per) / per;
+    const cx = 160 + rnd(ciclo * 7 + k * 31) * 760, cy = 560 + rnd(ciclo * 11 + k * 17) * 380, c = C[(ciclo + k) % C.length];
+    if (p < 0.18) { circ(cx, cy + (1 - p / 0.18) * 400, 6, c); continue; }
+    const e = out((p - 0.18) / 0.82), al = 1 - (p - 0.18) / 0.82;
+    for (let j = 0; j < 22; j++) { const an = j / 22 * Math.PI * 2, r = e * (150 + rnd(j + ciclo) * 40); circ(cx + Math.cos(an) * r, cy + Math.sin(an) * r + e * e * 40, 7 * al + 1, c); }
+    ctx.save(); ctx.globalAlpha = al * 0.5; circ(cx, cy, 30 * (1 - e), '#fff'); ctx.restore(); }
+}
+function corazon(x, y, r, c) { ctx.beginPath(); ctx.moveTo(x, y + r * 0.9); ctx.bezierCurveTo(x - r * 1.6, y - r * 0.2, x - r * 0.6, y - r * 1.3, x, y - r * 0.45); ctx.bezierCurveTo(x + r * 0.6, y - r * 1.3, x + r * 1.6, y - r * 0.2, x, y + r * 0.9); ctx.fillStyle = c; ctx.fill(); }
+function corazones(t) { const C = ['#ff4d6d', '#ff8fab', '#ffffff', '#ffd1dc']; for (let i = 0; i < 18; i++) { const f = (t * (0.12 + rnd(i + 400) * 0.1) + rnd(i + 410)) % 1; ctx.save(); ctx.globalAlpha = Math.sin(f * Math.PI); corazon(rnd(i + 420) * W + Math.sin(t * 2 + i) * 30, 1300 - f * 900, 18 + rnd(i + 430) * 26, C[i % C.length]); ctx.restore(); } }
+function flor(x, y, r, c, t, i) {
+  ctx.beginPath(); ctx.moveTo(x, y); ctx.quadraticCurveTo(x + Math.sin(t + i) * 20, y + 160, x - 10, y + 300); trazo('#2e9e55', 12);
+  ctx.save(); ctx.translate(x, y); ctx.rotate(Math.sin(t * 1.5 + i) * 0.12);
+  for (let k = 0; k < 6; k++) { const an = k * Math.PI / 3; circ(Math.cos(an) * r * 0.75, Math.sin(an) * r * 0.75, r * 0.55, c); }
+  circ(0, 0, r * 0.5, '#ffd400'); ctx.restore();
+}
+function globo(x, y, r, c, t, i) {
+  const dx = Math.sin(t * 1.4 + i) * 12;
+  ctx.beginPath(); ctx.moveTo(x + dx, y + r * 1.2); ctx.quadraticCurveTo(x + dx + 20, y + r * 1.2 + 90, x + dx - 10, y + r * 1.2 + 200); trazo('rgba(255,255,255,0.6)', 3);
+  ctx.beginPath(); ctx.ellipse(x + dx, y, r, r * 1.2, 0, 0, Math.PI * 2); ctx.fillStyle = c; ctx.fill();
+  ctx.beginPath(); ctx.ellipse(x + dx - r * 0.35, y - r * 0.45, r * 0.18, r * 0.3, -0.5, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.fill();
+  ctx.beginPath(); ctx.moveTo(x + dx - 10, y + r * 1.3); ctx.lineTo(x + dx + 10, y + r * 1.3); ctx.lineTo(x + dx, y + r * 1.16); ctx.closePath(); ctx.fillStyle = c; ctx.fill();
+}
+function globos(t, n) { const C = ['#ff4d6d', '#ffd400', '#3ddc84', '#5aa9ff', '#ff9f1c', '#c77dff']; for (let i = 0; i < n; i++) { const f = (t * (0.05 + rnd(i + 500) * 0.04) + rnd(i + 510)) % 1; globo(90 + rnd(i + 520) * 900, 1380 - f * 820, 52 + rnd(i + 530) * 22, C[i % C.length], t, i); } }
+function calabaza(x, y, s, t) {
+  for (const [dx, c] of [[-60, '#d9621f'], [60, '#d9621f'], [0, '#f07b2a']]) { ctx.beginPath(); ctx.ellipse(x + dx * s, y - 110 * s, 95 * s, 110 * s, 0, 0, Math.PI * 2); ctx.fillStyle = c; ctx.fill(); }
+  rrf(x - 14 * s, y - 250 * s, 28 * s, 50 * s, 10 * s, '#3b7a2a');
+  const luz = 0.75 + 0.25 * Math.sin(t * 11), cara = 'rgba(255,' + Math.round(200 * luz) + ',60,1)';
+  for (const sx of [-1, 1]) { ctx.beginPath(); ctx.moveTo(x + sx * 45 * s, y - 160 * s); ctx.lineTo(x + sx * 75 * s, y - 115 * s); ctx.lineTo(x + sx * 15 * s, y - 115 * s); ctx.closePath(); ctx.fillStyle = cara; ctx.fill(); }
+  ctx.beginPath(); ctx.moveTo(x - 70 * s, y - 75 * s); for (let k = 0; k <= 6; k++) ctx.lineTo(x - 70 * s + k * 23 * s, y - (k % 2 ? 50 : 75) * s); ctx.lineTo(x + 70 * s, y - 40 * s); ctx.quadraticCurveTo(x, y - 10 * s, x - 70 * s, y - 40 * s); ctx.closePath(); ctx.fillStyle = cara; ctx.fill();
+}
+function murcielagos(t) { for (let i = 0; i < 6; i++) { const x = (rnd(i + 600) * W + t * (60 + rnd(i) * 60)) % (W + 200) - 100, y = 560 + rnd(i + 610) * 300 + Math.sin(t * 3 + i) * 30, a = Math.sin(t * 14 + i) * 0.6;
+  ctx.save(); ctx.translate(x, y); circ(0, 0, 14, '#1b1020'); for (const sx of [-1, 1]) { ctx.save(); ctx.scale(sx, 1); ctx.rotate(a); ctx.beginPath(); ctx.moveTo(8, 0); ctx.quadraticCurveTo(40, -30, 70, -6); ctx.quadraticCurveTo(50, 0, 40, 12); ctx.quadraticCurveTo(25, 4, 8, 6); ctx.closePath(); ctx.fillStyle = '#1b1020'; ctx.fill(); ctx.restore(); } ctx.restore(); } }
+function banderaCol(x, y, w, h, t) {
+  ctx.beginPath(); ctx.moveTo(x, y - 30); ctx.lineTo(x, y + h + 420); trazo('#c9d1e3', 14);
+  const N = 40;
+  for (let k = 0; k < N; k++) { const px = x + k * w / N, ola = Math.sin(t * 4 - k * 0.35) * 16 * (k / N);
+    ctx.fillStyle = '#ffd400'; ctx.fillRect(px, y + ola, w / N + 1, h / 2); ctx.fillStyle = '#1f4fbf'; ctx.fillRect(px, y + ola + h / 2, w / N + 1, h / 4); ctx.fillStyle = '#e0242b'; ctx.fillRect(px, y + ola + h * 0.75, w / N + 1, h / 4); }
+}
+function confetiColores(t, C) { for (let i = 0; i < 40; i++) { const f = (t * (0.25 + rnd(i) * 0.25) + rnd(i + 7)) % 1, x = rnd(i + 3) * W + Math.sin(t * 2 + i) * 30, y = 420 + f * 1000;
+  ctx.save(); ctx.translate(x, y); ctx.rotate(t * 3 + i); rrf(-9, -5, 18, 10, 4, C[i % C.length]); ctx.restore(); } }
+function festejo(a, t, u) {
+  const tema = a.tema || 'globos', v = ((a.vista || 0) + (a.semilla || 0)) % 3, conMascota = a.mascota !== 'ninguna' && v !== 1;
+  const izq = ((a.semilla || 0) + (a.vista || 0)) % 2 === 0, xm = izq ? 280 : 800, xo = izq ? 720 : 300;
+  const pose = a.mascota === 'celebra' || v === 2 ? 'celebra' : 'saluda';
+  if (tema === 'velitas') {
+    for (let i = 0; i < 7; i++) farol(80 + i * 153, 600 + (i % 2) * 70, 0.8 + rnd(i + 700) * 0.25, ['#ff6b6b', '#ffd400', '#3ddc84', '#5aa9ff', '#ff9f1c', '#c77dff', '#ff5d8f'][i], t, i);
+    for (let i = 0; i < 40; i++) circ(rnd(i + 800) * W, 260 + rnd(i + 810) * 260, 2 + rnd(i + 820) * 3, 'rgba(255,255,255,' + (0.3 + 0.5 * Math.abs(Math.sin(t * 2 + i))).toFixed(2) + ')');
+    piso(1240);
+    if (v === 1) { const C = ['#ffffff', '#ffd400', '#ff6b6b']; [[540, 360], [380, 260], [700, 280]].forEach(([x, h], i) => vela(x, 1230, h * back(clamp((u - i * 0.12) / 0.4)), 1.6, C[i], t, i)); }
+    else { const n = 9, k = back(clamp(u / 0.4)); for (let i = 0; i < n; i++) { const x = 70 + i * 117; if (conMascota && Math.abs(x - xm) < 150) continue; vela(x, 1250, (90 + rnd(i + 840) * 70) * Math.min(1, k), 1, ['#ffffff', '#ffd400', '#ff6b6b', '#5aa9ff'][i % 4], t, i); } }
+  } else if (tema === 'navidad') {
+    nieve(t); piso(1240);
+    if (v === 1) { [[300, 220, 200, '#e0242b', '#ffd400'], [560, 170, 260, '#5aa9ff', '#ffffff'], [800, 200, 180, '#3ddc84', '#e0242b']].forEach(([x, w, h, c, ci], i) => regalo(x, 1240, w * back(clamp((u - i * 0.15) / 0.4)), h, c, ci)); arbol(540, 900, 0.6, t); }
+    else { arbol(xo, 1240, 1, t); regalo(xo - 190, 1240, 130, 110, '#e0242b', '#ffd400'); regalo(xo + 190, 1240, 110, 140, '#5aa9ff', '#ffffff'); }
+  } else if (tema === 'ano_nuevo') {
+    fuegos(t, v === 1 ? 5 : 3); confeti(t); piso(1240);
+    if (v === 1) { for (let i = 0; i < 3; i++) estrella(240 + i * 300, 1000 + Math.sin(t * 2 + i) * 30, 60 + Math.sin(t * 5 + i) * 12, '#FFD400'); }
+  } else if (tema === 'corazones' || tema === 'flores') {
+    corazones(t); piso(1240);
+    const k = 1 + Math.sin(t * 5) * 0.06 * Math.max(0, Math.sin(t * 2.5));
+    if (tema === 'flores') { const C = ['#ff5d8f', '#ffd400', '#ff9f1c', '#c77dff', '#ffffff']; const base = v === 1 ? 540 : xo; for (let i = 0; i < 5; i++) flor(base + (i - 2) * 80, 830 + Math.abs(i - 2) * 50 - out(clamp(u / 0.5)) * 60, 48, C[i], t, i); rrf(base - 90, 1050, 180, 190, 40, '#ff8fab'); }
+    else corazon(v === 1 ? 540 : xo, 960, 170 * k * back(clamp(u / 0.35)), '#ff4d6d');
+  } else if (tema === 'halloween') {
+    circ(izq ? 860 : 220, 640, 110, '#fff3c4'); murcielagos(t); piso(1240);
+    calabaza(v === 1 ? 540 : xo, 1240, v === 1 ? 1.5 : 1, t); if (v !== 1) calabaza(xo + (izq ? 230 : -230), 1240, 0.6, t + 1);
+  } else if (tema === 'bandera') {
+    confetiColores(t, ['#ffd400', '#1f4fbf', '#e0242b', '#ffffff']); piso(1240);
+    banderaCol(v === 1 ? 260 : (izq ? 520 : 120), 620, v === 1 ? 560 : 440, v === 1 ? 360 : 290, t);
+  } else {
+    globos(t, v === 1 ? 12 : 8); confeti(t); piso(1240);
+    if (v !== 1) regalo(xo, 1240, 200, 180, '#ff5d8f', '#ffd400');
+    else for (let i = 0; i < 3; i++) estrella(240 + i * 300, 980 + Math.sin(t * 2 + i) * 30, 54, '#FFD400');
+  }
+  if (conMascota) {
+    const entra = out(clamp(u / 0.2)), x = lerp(izq ? -260 : W + 260, xm, entra);
+    GORRO = tema === 'navidad'; persona(x, 1240, 0.9, pose, t, 'feliz'); GORRO = false;
+    if (tema === 'velitas' && pose !== 'celebra') vela(x - 110, 1240 - 178, 70, 0.8, '#ffffff', t, 9); // una velita en la mano
+  }
+  return [540, 700];
+}
+
 /* ----- La escena en estilo plano ----- */
 function renderPlano(a, t, u) {
   ctx.clearRect(0, 0, W, H);
@@ -729,6 +870,8 @@ function renderPlano(a, t, u) {
   } else if (a.plantilla === 'grafica') {
     ancla = grafica(a, t, u);
     if (a.medida) s += '<div class="paso" style="top:560px;opacity:' + clamp(u * 5) + '">' + esc(a.medida.toUpperCase()) + '</div>';
+  } else if (a.plantilla === 'festejo') {
+    ancla = festejo(a, t, u);
   } else if (a.plantilla === 'comparar') {
     ancla = comparar(a, t, u);
   } else if (a.plantilla === 'dato') {
@@ -740,11 +883,15 @@ function renderPlano(a, t, u) {
     const estado = a.plantilla === 'problema' ? 'falla' : (a.plantilla === 'celebra' || (a.plantilla === 'antes_despues' && u > 0.55)) ? 'feliz' : 'normal';
     const sinEquipo = a.plantilla === 'lista';
     const entra = a.plantilla === 'presenta' ? out(clamp(u / 0.18)) : 1;
-    const xm = sinEquipo ? 250 : conMascota ? 290 : 0, xe = sinEquipo ? 0 : conMascota ? 740 : 540;
-    if (!sinEquipo) { const pop = a.plantilla === 'presenta' ? back(clamp((t - 0.25) / 0.5)) : 1; ancla = equipoFrente(a.equipo, xe, 1240, (conMascota ? 0.95 : 1.25) * Math.max(0.01, pop), estado, t); }
+    // Según el video, el técnico va a la izquierda o a la derecha y el equipo entra de una forma distinta.
+    const espejo = !sinEquipo && !(a.plantilla === 'antes_despues' || (a.plantilla === 'problema' && a.antes)) && ((SEM + (a.vista || 0)) % 2 === 1);
+    const xm = sinEquipo ? 250 : conMascota ? (espejo ? 790 : 290) : 0, xe = sinEquipo ? 0 : conMascota ? (espejo ? 340 : 740) : 540;
+    const entrada = (SEM + (a.vista || 0) * 2) % 3, ke = clamp((t - 0.15) / 0.55);
+    if (!sinEquipo) { const pop = a.plantilla === 'presenta' || entrada === 0 ? back(ke) : 1, dy = entrada === 1 ? -(1 - out(ke)) * 700 : 0, dx = entrada === 2 ? (1 - out(ke)) * (espejo ? -700 : 700) : 0;
+      ancla = equipoFrente(a.equipo, xe + dx, 1240 + dy, (conMascota ? 0.95 : 1.25) * Math.max(0.01, pop), estado, t); }
     if (conMascota) {
       const pose = a.plantilla === 'antes_despues' ? (u > 0.55 ? 'celebra' : 'senala') : a.mascota;
-      persona(lerp(-260, xm, entra), 1240, sinEquipo ? 0.95 : 0.9, pose, t, estado);
+      persona(lerp(espejo ? W + 260 : -260, xm, entra), 1240, sinEquipo ? 0.95 : 0.9, pose, t, estado);
     }
     if (a.plantilla === 'celebra') confeti(t);
     if (a.plantilla === 'antes_despues' || (a.plantilla === 'problema' && a.antes)) {
@@ -762,7 +909,7 @@ function renderPlano(a, t, u) {
 /* ----- La escena ----- */
 let S = null, AJ = { f: 1, dy: 0 };
 window.configurar = function (cfg) {
-  S = cfg; COL = { camisa: cfg.colores && cfg.colores.camisa || '#2f6fe0', gorra: cfg.colores && cfg.colores.gorra || '#1b2a6b' };
+  S = cfg; SEM = (Number(cfg.anim && cfg.anim.semilla) || 0) % 9973; COL = { camisa: cfg.colores && cfg.colores.camisa || '#2f6fe0', gorra: cfg.colores && cfg.colores.gorra || '#1b2a6b' };
   AJ = { f: 1, dy: 0, dx: 0 };
   // Revisión 1: el título cabe en el ancho (si no, letra más pequeña).
   const [l1, l2] = partir(S.anim.titulo);
