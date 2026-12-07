@@ -32,7 +32,7 @@ async function llamar(accion, extra = {}) {
   if (CLAVE) { h.apikey = CLAVE; h.authorization = 'Bearer ' + CLAVE; }
   const r = await fetch(URL_FUNCION, { method: 'POST', headers: h, body: JSON.stringify({ accion, trabajo: TRABAJO, token: TOKEN, ...extra }) });
   const d = await r.json().catch(() => ({}));
-  if (!d.ok && !['render_voz', 'render_stock', 'render_veo', 'render_veo_estado', 'render_imagen'].includes(accion)) throw new Error(d.motivo || `El gestor respondió ${r.status} a ${accion}`);
+  if (!d.ok && !['render_voz', 'render_stock', 'render_veo', 'render_veo_estado', 'render_imagen', 'render_svg', 'render_svg_aprender'].includes(accion)) throw new Error(d.motivo || `El gestor respondió ${r.status} a ${accion}`);
   return d;
 }
 function correr(cmd, args, ms = 0) {
@@ -903,6 +903,15 @@ async function principal() {
     e.anim = ANIM.normalizarAnim(e.anim || {}, i, receta.escenas.length, e.texto);
   });
   await prepararVoces();
+  // Dibujos "libres" (gratis): la IA de texto dibuja en SVG lo que ninguna plantilla muestra (una fecha nueva, una metáfora…).
+  const libres = ANIM ? receta.escenas.map((e, n) => ({ e, n })).filter((x) => x.e.anim && x.e.anim.plantilla === 'libre' && !x.e.anim.svg) : [];
+  for (let k = 0; k < libres.length; k += 2) await Promise.all(libres.slice(k, k + 2).map(async ({ e, n }) => {
+    log(`Dibujando la escena ${n + 1} (dibujo nuevo con la IA gratis)…`);
+    const r = await llamar('render_svg', { dibujo: e.anim.dibujo || e.se_ve || e.texto, n });
+    if (r.ok && r.svg) e.anim.svg = r.svg; else log(`La escena ${n + 1} usa una escena prediseñada (${r.motivo || 'sin dibujo'}).`);
+  }));
+  const aprender = { malos: [] };
+  let ultimasMalas = [];
   const partes = [];
   for (let i = 0; i < receta.escenas.length; i++) { log(`Toma ${i + 1} de ${receta.escenas.length}…`); partes.push(await toma(receta.escenas[i], i, receta, archivos, logo)); }
   const c = await cierre(receta, logo);
@@ -923,13 +932,21 @@ async function principal() {
           const r = await llamar('render_imagen', { prompt: e.prompt_img || e.se_ve, n: m.n, referencia: receta.refIlustrado || '', corregir: m.problema });
           if (r.ok) { extras.push(r.ruta); e.archivo = { url: r.url, tipo: r.tipo }; archivos.set(r.url, { f: await bajar(r.url, `clip-r${m.n}.img`), audio: false }); }
           else continue;
+        } else if (e.anim && e.anim.plantilla === 'libre' && e.anim.svg && !e.libreOtraVez) {
+          // Dibujo libre que salió mal: se anota el error (la IA aprende) y se pide otra vez diciéndole qué corregir.
+          aprender.malos.push({ dibujo: e.anim.dibujo || '', problema: m.problema });
+          e.libreOtraVez = true;
+          const r = await llamar('render_svg', { dibujo: e.anim.dibujo || e.se_ve || e.texto, n: m.n, corregir: m.problema });
+          e.anim = r.ok && r.svg ? { ...e.anim, svg: r.svg } : { ...e.anim, ...ANIM.variante(e.anim, m.problema) };
         } else if (partes[m.n].animada) e.anim = { ...e.anim, ...ANIM.variante(e.anim, m.problema) }; else e.usarAnim = true;
         partes[m.n] = await toma(e, m.n, receta, archivos, logo, 1);
       }
       ({ final, dur, inicios } = await ensamblar(partes, c, 1));
       const otra = await revisarVideo(final, inicios, partes, dur);
+      ultimasMalas = otra;
       for (const m of otra) if (!avisos.some((x) => x.includes(`escena ${m.n + 1}:`))) avisos.push(`Revisión de la IA, escena ${m.n + 1}: ${m.problema}`);
     } else if (malas.length) {
+      ultimasMalas = malas;
       for (const m of malas.slice(0, 3)) avisos.push(`Revisión de la IA, escena ${m.n + 1}: ${m.problema}`);
     }
   }
@@ -945,7 +962,12 @@ async function principal() {
   log(`Subiendo (${(tam / 1048576).toFixed(1)} MB, ${dur.toFixed(1)} s)…`);
   const r = await fetch(subida.url, { method: 'PUT', headers: { 'content-type': 'video/mp4', 'x-upsert': 'true' }, body: fs.readFileSync(final) });
   if (!r.ok) throw new Error(`No se pudo subir el video al gestor (${r.status}).`);
-  await llamar('render_fin', { ok: true, tam, duracion: Math.round(dur * 10) / 10, avisos, extras });
+  // Lo aprendido: los dibujos libres que quedaron bien van a la biblioteca del taller; los errores también (para no repetirlos).
+  let dibujos = [];
+  const buenos = receta.escenas.map((e, n) => ({ e, n })).filter((x) => x.e.anim && x.e.anim.plantilla === 'libre' && x.e.anim.svg && !ultimasMalas.some((m) => m.n === x.n))
+    .map((x) => ({ dibujo: x.e.anim.dibujo || x.e.se_ve || '', svg: x.e.anim.svg }));
+  if (buenos.length || aprender.malos.length) { const r = await llamar('render_svg_aprender', { buenos, malos: aprender.malos }); dibujos = (r && r.ids) || []; }
+  await llamar('render_fin', { ok: true, tam, duracion: Math.round(dur * 10) / 10, avisos, extras, dibujos });
   log('Listo.');
 }
 
