@@ -728,7 +728,7 @@ function aro(a, t, u) {
 }
 
 /* ===================== Escenas festivas (videos de saludo) ===================== */
-const PAL_FIESTA = { velitas: ['#1d2370', '#07081f'], navidad: ['#127a52', '#06301f'], ano_nuevo: ['#2a1d6b', '#06041a'], corazones: ['#d6336c', '#5c0d2c'],
+const PAL_FIESTA = { velitas: ['#5a3fc0', '#1b1c66'], navidad: ['#127a52', '#06301f'], ano_nuevo: ['#2a1d6b', '#06041a'], corazones: ['#d6336c', '#5c0d2c'],
   flores: ['#e2629f', '#6e1f48'], globos: ['#2f8fe0', '#0f356a'], halloween: ['#d9621f', '#2e0f04'], bandera: ['#2050c4', '#0b1f52'], padre: ['#2a5bd7', '#0e2459'] };
 function llama(x, y, s, t, i) {
   const f = 1 + 0.12 * Math.sin(t * 13 + i * 1.7) + 0.06 * Math.sin(t * 29 + i), dx = Math.sin(t * 7 + i) * 3 * s;
@@ -816,11 +816,12 @@ function festejo(a, t, u) {
   const izq = ((a.semilla || 0) + (a.vista || 0)) % 2 === 0, xm = izq ? 280 : 800, xo = izq ? 720 : 300;
   const pose = a.mascota === 'celebra' || v === 2 ? 'celebra' : 'saluda';
   if (tema === 'velitas') {
+    { const g = ctx.createLinearGradient(0, 900, 0, H); g.addColorStop(0, 'rgba(255,170,70,0)'); g.addColorStop(0.35, 'rgba(255,170,70,0.28)'); g.addColorStop(1, 'rgba(255,120,60,0.12)'); ctx.fillStyle = g; ctx.fillRect(0, 900, W, H - 900); }
     for (let i = 0; i < 7; i++) farol(80 + i * 153, 600 + (i % 2) * 70, 0.8 + rnd(i + 700) * 0.25, ['#ff6b6b', '#ffd400', '#3ddc84', '#5aa9ff', '#ff9f1c', '#c77dff', '#ff5d8f'][i], t, i);
     for (let i = 0; i < 40; i++) circ(rnd(i + 800) * W, 260 + rnd(i + 810) * 260, 2 + rnd(i + 820) * 3, 'rgba(255,255,255,' + (0.3 + 0.5 * Math.abs(Math.sin(t * 2 + i))).toFixed(2) + ')');
     piso(1240);
-    if (v === 1) { const C = ['#ffffff', '#ffd400', '#ff6b6b']; [[540, 360], [380, 260], [700, 280]].forEach(([x, h], i) => vela(x, 1230, h * back(clamp((u - i * 0.12) / 0.4)), 1.6, C[i], t, i)); }
-    else { const n = 9, k = back(clamp(u / 0.4)); for (let i = 0; i < n; i++) { const x = 70 + i * 117; if (conMascota && Math.abs(x - xm) < 150) continue; vela(x, 1250, (90 + rnd(i + 840) * 70) * Math.min(1, k), 1, ['#ffffff', '#ffd400', '#ff6b6b', '#5aa9ff'][i % 4], t, i); } }
+    if (v === 1) { const C = ['#ffffff', '#ffd400', '#ff6b6b']; [[540, 360], [380, 260], [700, 280]].forEach(([x, h], i) => vela(x, 1230, h * (0.7 + 0.3 * back(clamp((u - i * 0.12) / 0.4))), 1.6, C[i], t, i)); }
+    else { const n = 9, k = 0.75 + 0.25 * back(clamp(u / 0.4)); for (let i = 0; i < n; i++) { const x = 70 + i * 117; if (conMascota && Math.abs(x - xm) < 150) continue; vela(x, 1250, (90 + rnd(i + 840) * 70) * Math.min(1, k), 1, ['#ffffff', '#ffd400', '#ff6b6b', '#5aa9ff'][i % 4], t, i); } }
   } else if (tema === 'navidad') {
     nieve(t); piso(1240);
     if (v === 1) { [[300, 220, 200, '#e0242b', '#ffd400'], [560, 170, 260, '#5aa9ff', '#ffffff'], [800, 200, 180, '#3ddc84', '#e0242b']].forEach(([x, w, h, c, ci], i) => regalo(x, 1240, w * back(clamp((u - i * 0.15) / 0.4)), h, c, ci)); arbol(540, 900, 0.6, t); }
@@ -845,10 +846,12 @@ function festejo(a, t, u) {
     else for (let i = 0; i < 3; i++) estrella(240 + i * 300, 980 + Math.sin(t * 2 + i) * 30, 54, '#FFD400');
   }
   if (conMascota) {
-    const entra = out(clamp(u / 0.2)), x = lerp(izq ? -260 : W + 260, xm, entra);
+    const entra = (a.vista || 0) === 0 ? 1 : out(clamp(u / 0.2)), x = lerp(izq ? -260 : W + 260, xm, entra);
     GORRO = tema === 'navidad'; persona(x, 1240, 0.9, pose, t, 'feliz'); GORRO = false;
     if (tema === 'velitas' && pose !== 'celebra') vela(x - 110, 1240 - 178, 70, 0.8, '#ffffff', t, 9); // una velita en la mano
   }
+  // Destellos de fiesta al empezar la primera escena (que arranque alegre).
+  if ((a.vista || 0) === 0 && t < 1.6) for (let i = 0; i < 14; i++) { const f = clamp(t / 1.6), an = i / 14 * Math.PI * 2; estrella(540 + Math.cos(an) * (80 + f * 520), 900 + Math.sin(an) * (80 + f * 420), 30 * (1 - f), ['#FFD400', '#ffffff', '#ff9f1c'][i % 3]); }
   return [540, 700];
 }
 
