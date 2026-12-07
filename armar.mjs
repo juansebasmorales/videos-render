@@ -573,7 +573,7 @@ async function toma(e, i, receta, archivos, logo, intento = 0) {
   let animada = false;
   if (!vis.length && e.anim && ANIM && ANIM.chromeDisponible()) {
     // Si el plano de la escena falla, se intenta otra vez con un plano sencillo y seguro (mismo título) antes de dejar color.
-    const planos = [ANIM.normalizarAnim(e.anim, i, receta.escenas.length, e.texto), ANIM.normalizarAnim({ titulo: e.anim.titulo, estilo: e.anim.estilo }, i, receta.escenas.length, e.texto)];
+    const planos = [ANIM.normalizarAnim(e.anim, i, receta.escenas.length, e.texto), ANIM.normalizarAnim({ titulo: e.anim.titulo, estilo: e.anim.estilo, semilla: e.anim.semilla, ...(e.anim.plantilla === 'festejo' ? { plantilla: 'festejo', tema: e.anim.tema, vista: (e.anim.vista || 0) + 1, mascota: 'ninguna' } : {}) }, i, receta.escenas.length, e.texto)];
     for (let p = 0; p < planos.length && !animada; p++) {
       try {
         const fa = path.join(dir, `anim${String(i).padStart(2, '0')}-${intento}-${p}.mp4`);
