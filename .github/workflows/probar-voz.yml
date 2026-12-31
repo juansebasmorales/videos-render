@@ -1,0 +1,54 @@
+# Prueba de la voz clonada gratis (se borra después). No usa la voz de nadie: la muestra es una voz sintética.
+name: Probar voz clonada
+on:
+  push:
+    paths: ['.github/workflows/probar-voz.yml', 'voz_clonada.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: voz-latam-v3-1
+      - name: Instalar
+        run: |
+          date +%T
+          sudo apt-get install -y -qq ffmpeg > /dev/null
+          pipx install -q uv || pip install -q --break-system-packages uv
+          uv venv -q --python 3.11 ~/venv-clon
+          uv pip install -q --python ~/venv-clon/bin/python torch==2.6.0+cpu torchaudio==2.6.0+cpu --index-url https://download.pytorch.org/whl/cpu
+          uv pip install -q --python ~/venv-clon/bin/python "chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox@cc812d31d4a9b05452a1b906b086f5417a4cbd4a" soundfile setuptools\<81 edge-tts faster-whisper --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match
+          date +%T; nproc; free -g | head -2; du -sh ~/venv-clon
+      - name: Probar
+        run: |
+          P=~/venv-clon/bin/python
+          $P -m edge_tts --voice es-CO-GonzaloNeural --text "Hola, soy técnico de computadores en Cali. Llevo varios años reparando portátiles, consolas y tarjetas madre. Hoy les voy a contar cómo cuidar su equipo para que dure mucho más tiempo." --write-media m.mp3
+          ffmpeg -loglevel error -y -i m.mp3 -ar 24000 -ac 1 muestra.wav
+          echo '["¿Tu portátil se calienta y se apaga solo? Ojo, casi siempre es polvo en el ventilador.", "Por dentro, el aire no circula y el procesador llega a noventa y cinco grados.", "Lo abrimos, lo limpiamos y le cambiamos la pasta térmica. Queda como nuevo. Escríbenos al tres cero cero, cuatro ocho dos, cero cuatro, siete dos."]' > t.json
+          time $P voz_clonada.py muestra.wav t.json sal
+          cat sal/listo.json
+          cat > ver.py <<'PY'
+          import glob, numpy as np, librosa, torch
+          from pathlib import Path
+          from faster_whisper import WhisperModel
+          from chatterbox.models.voice_encoder import VoiceEncoder
+          ve = VoiceEncoder(); ve.load_state_dict(torch.load(Path.home()/'voz-modelo'/'ve.pt', map_location='cpu', weights_only=True)); ve.eval()
+          e = lambda f: ve.embeds_from_wavs([librosa.load(f, sr=16000)[0]], sample_rate=16000).mean(0)
+          m = WhisperModel('small', device='cpu', compute_type='int8'); r = e('muestra.wav')
+          for f in sorted(glob.glob('sal/*.wav')):
+              x = e(f); print(f, 'parecido', round(float(np.dot(r, x)/np.linalg.norm(r)/np.linalg.norm(x)), 3), '|', ' '.join(s.text for s in m.transcribe(f, language='es')[0]))
+          PY
+          $P ver.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voz
+          path: |
+            sal
+            muestra.wav
