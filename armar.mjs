@@ -27,11 +27,21 @@ const avisos = [];
 const sinDibujo = new Set(); // escenas animadas que no se pudieron dibujar
 const log = (...x) => console.log('[armar]', ...x);
 
+const ESPERA_RED = Number(process.env.ESPERA_RED || 4000);
 async function llamar(accion, extra = {}) {
   const h = { 'content-type': 'application/json' };
   if (CLAVE) { h.apikey = CLAVE; h.authorization = 'Bearer ' + CLAVE; }
-  const r = await fetch(URL_FUNCION, { method: 'POST', headers: h, body: JSON.stringify({ accion, trabajo: TRABAJO, token: TOKEN, ...extra }) });
-  const d = await r.json().catch(() => ({}));
+  // Un corte de red o un servidor ocupado no tumba el video: se intenta hasta 4 veces.
+  let r = null, d = {};
+  for (let k = 0; k < 4; k++) {
+    try {
+      r = await fetch(URL_FUNCION, { method: 'POST', headers: h, body: JSON.stringify({ accion, trabajo: TRABAJO, token: TOKEN, ...extra }), signal: AbortSignal.timeout(170000) });
+      d = await r.json().catch(() => ({}));
+      if (r.status < 500 && r.status !== 429) break;
+    } catch (e) { if (k === 3) throw new Error('No hubo conexión con el gestor (' + e.message + ').'); r = null; }
+    if (k < 3) await new Promise((ok) => setTimeout(ok, ESPERA_RED * (k + 1)));
+  }
+  if (!r) throw new Error('No hubo conexión con el gestor.');
   if (!d.ok && !['render_voz', 'render_stock', 'render_veo', 'render_veo_estado', 'render_imagen', 'render_svg', 'render_svg_aprender'].includes(accion)) throw new Error(d.motivo || `El gestor respondió ${r.status} a ${accion}`);
   return d;
 }
@@ -51,11 +61,34 @@ async function sonda(f) {
   return { dur: Number((j.format || {}).duration) || 0, audio: (j.streams || []).some((s) => s.codec_type === 'audio') };
 }
 async function bajar(url, nombre) {
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`No se pudo bajar un archivo del video (${r.status}).`);
-  const f = path.join(dir, nombre);
-  fs.writeFileSync(f, Buffer.from(await r.arrayBuffer()));
-  return f;
+  let ultimo = '';
+  for (let k = 0; k < 3; k++) {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(120000) });
+      if (r.ok) {
+        const f = path.join(dir, nombre);
+        fs.writeFileSync(f, Buffer.from(await r.arrayBuffer()));
+        return f;
+      }
+      ultimo = String(r.status);
+      if (r.status < 500 && r.status !== 429) break;
+    } catch (e) { ultimo = e.message; }
+    await new Promise((ok) => setTimeout(ok, ESPERA_RED * (k + 1)));
+  }
+  throw new Error(`No se pudo bajar un archivo del video (${ultimo}).`);
+}
+async function subirArchivo(url, f, tipo) {
+  let ultimo = '';
+  for (let k = 0; k < 4; k++) {
+    try {
+      const r = await fetch(url, { method: 'PUT', headers: { 'content-type': tipo, 'x-upsert': 'true' }, body: fs.readFileSync(f), signal: AbortSignal.timeout(180000) });
+      if (r.ok) return;
+      ultimo = String(r.status);
+      if (r.status < 500 && r.status !== 429) break;
+    } catch (e) { ultimo = e.message; }
+    await new Promise((ok) => setTimeout(ok, ESPERA_RED * (k + 1)));
+  }
+  throw new Error(`No se pudo subir el archivo al gestor (${ultimo}).`);
 }
 // Texto limpio para la fuente (sin emojis) y partido en renglones.
 const limpio = (t) => String(t || '').replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, '').replace(/\s+/g, ' ').trim();
@@ -366,6 +399,46 @@ const pcmAWav = async (audio, nombre) => {
   await ffmpeg(['-f', 's16le', '-ar', '24000', '-ac', '1', '-i', pcm, wav]);
   return { f: wav, dur: fs.statSync(pcm).size / 48000 };
 };
+/* ---------- Voz clonada gratis (voz_clonada.py) ----------
+   Se instala solo cuando el video la usa. La grabación se limpia (ruido grave, volumen) y se corta a lo mejor de ella. */
+const CHATTERBOX = 'cc812d31d4a9b05452a1b906b086f5417a4cbd4a'; // versión fija: si el proyecto cambia o se cierra, esta sigue igual
+async function instalarClon() {
+  const py = path.join(os.homedir(), 'venv-clon', 'bin', 'python');
+  if (fs.existsSync(py)) return py;
+  const uv = ['pip', 'install', '-q', '--python', py], cpu = 'https://download.pytorch.org/whl/cpu';
+  await correr('bash', ['-c', 'command -v uv || pipx install -q uv || pip install -q --break-system-packages uv'], 120000);
+  const bin = [path.join(os.homedir(), '.local', 'bin', 'uv'), '/usr/local/bin/uv', '/opt/pipx_bin/uv'].find((x) => fs.existsSync(x)) || 'uv';
+  await correr(bin, ['venv', '-q', '--python', '3.11', path.join(os.homedir(), 'venv-clon')], 180000);
+  await correr(bin, [...uv, 'torch==2.6.0+cpu', 'torchaudio==2.6.0+cpu', '--index-url', cpu], 400000);
+  await correr(bin, [...uv, `chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox@${CHATTERBOX}`, 'soundfile', 'setuptools<81', '--extra-index-url', cpu, '--index-strategy', 'unsafe-best-match'], 400000);
+  return py;
+}
+async function clonar(clon, textos) {
+  const crudo = await bajar(clon.url, 'muestra.bin'), muestra = path.join(dir, 'muestra.wav'), salida = path.join(dir, 'clon');
+  await ffmpeg(['-i', crudo, '-vn', '-af', 'highpass=f=70,afftdn=nf=-28,silenceremove=start_periods=1:start_threshold=-42dB,loudnorm=I=-18:TP=-2:LRA=9', '-ar', '24000', '-ac', '1', '-t', '60', muestra]);
+  const tj = path.join(dir, 'clon.json');
+  fs.writeFileSync(tj, JSON.stringify(textos));
+  if (process.env.CLON_SIM) { // pruebas: un tono por párrafo, del largo que tendría la voz
+    if (process.env.CLON_SIM === 'falla') throw new Error('sin modelo (prueba)');
+    fs.mkdirSync(salida, { recursive: true });
+    for (let i = 0; i < textos.length; i++) await ffmpeg(['-f', 'lavfi', '-i', `sine=f=300:d=${(textos[i].length * 0.06).toFixed(2)}`, '-ar', '24000', path.join(salida, `${i}.wav`)]);
+    fs.writeFileSync(path.join(salida, 'listo.json'), JSON.stringify({ parecido: 0.9 }));
+  } else {
+    const py = await instalarClon();
+    log(await correr(py, [path.join(import.meta.dirname, 'voz_clonada.py'), muestra, tj, salida], 1500000));
+  }
+  return { archivos: textos.map((_t, i) => path.join(salida, `${i}.wav`)), ...JSON.parse(fs.readFileSync(path.join(salida, 'listo.json'), 'utf8')) };
+}
+// Prueba de una voz recién grabada: dice tres frases y las manda para oírlas en la app.
+async function probarVoz(subida) {
+  const c = await clonar(receta.vozClon, receta.pruebaVoz);
+  const f = path.join(dir, 'prueba.mp3');
+  const n = c.archivos.length;
+  await ffmpeg([...c.archivos.flatMap((x) => ['-i', x]), '-filter_complex', c.archivos.map((_x, i) => `[${i}:a]aresample=44100,apad=pad_dur=0.45[a${i}]`).join(';') + ';' + c.archivos.map((_x, i) => `[a${i}]`).join('') + `concat=n=${n}:v=0:a=1,loudnorm=I=-16:TP=-1.5[s]`, '-map', '[s]', '-c:a', 'libmp3lame', '-b:a', '160k', f]);
+  await subirArchivo(subida.url, f, 'audio/mpeg');
+  await llamar('render_fin', { ok: true, tam: fs.statSync(f).size, parecido: c.parecido });
+  log('Prueba de voz lista. Parecido:', c.parecido);
+}
 async function prepararVoces() {
   if (!receta.voz) return;
   const items = receta.escenas.map((e, i) => ({ k: i, dicho: e.voz ? paraVoz(e.voz) : '' }));
@@ -373,9 +446,29 @@ async function prepararVoces() {
   if (c.voz) items.push({ k: 'cierre', dicho: paraVoz(c.voz) });
   const con = items.filter((x) => x.dicho);
   if (con.length < 2) return;
+  if (receta.vozClon && receta.vozClon.motor === 'gratis') {
+    log(`Grabando la voz de ${receta.vozClon.nombre} (voz clonada, gratis)…`);
+    try {
+      const v = await clonar(receta.vozClon, con.map((x) => x.dicho));
+      for (let s = 0; s < con.length; s++) {
+        const { dur } = await sonda(v.archivos[s]);
+        const f = path.join(dir, `voz-${con[s].k}.wav`);
+        await ffmpeg(['-i', v.archivos[s], '-ar', '44100', '-ac', '1', f]);
+        vocesListas.set(con[s].k, { f, dur, palabras: await alinear(f, con[s].dicho, 'c' + s), dicho: con[s].dicho });
+      }
+      return;
+    } catch (e) {
+      log('La voz clonada falló:', e.message);
+      avisos.push(`Voz: no se pudo usar la voz de ${receta.vozClon.nombre} (falló al generarla) y se usó la voz con IA de siempre. Toca "Armar otra vez" para volver a intentar.`);
+    }
+  }
   const texto = con.map((x) => x.dicho).join('\n\n');
   log('Grabando la voz de todo el video (una sola toma)…');
-  const r = await llamar('render_voz', { texto });
+  let r = await llamar('render_voz', { texto });
+  if (r.codigo === 'clon') {
+    avisos.push(`Voz: ${r.motivo} Se usó la voz con IA de siempre en vez de la de ${receta.vozClon.nombre}.`);
+    r = await llamar('render_voz', { texto, sinClon: true });
+  }
   if (!(r.ok && r.audio)) { if (r.codigo === 'voz_dia') googleAgotada = r.motivo || 'se acabó el cupo de hoy'; log('La voz de Google no respondió:', r.motivo || ''); return; }
   const todo = await pcmAWav(r.audio, 'voz-todo');
   const palabras = await alinear(todo.f, texto, 'todo');
@@ -829,6 +922,7 @@ async function principal() {
   const tomado = await llamar('render_tomar');
   receta = tomado.receta;
   const { subida } = tomado;
+  if (receta.pruebaVoz) return await probarVoz(subida);
   await prepararLetra();
   // Videos sin grabar: las escenas sin clip se llenan con stock gratis (Pixabay o Pexels) o con video hecho por IA (Veo).
   const extras = [];
@@ -960,8 +1054,7 @@ async function principal() {
   }
   const tam = fs.statSync(final).size;
   log(`Subiendo (${(tam / 1048576).toFixed(1)} MB, ${dur.toFixed(1)} s)…`);
-  const r = await fetch(subida.url, { method: 'PUT', headers: { 'content-type': 'video/mp4', 'x-upsert': 'true' }, body: fs.readFileSync(final) });
-  if (!r.ok) throw new Error(`No se pudo subir el video al gestor (${r.status}).`);
+  await subirArchivo(subida.url, final, 'video/mp4');
   // Lo aprendido: los dibujos libres que quedaron bien van a la biblioteca del taller; los errores también (para no repetirlos).
   let dibujos = [];
   const buenos = receta.escenas.map((e, n) => ({ e, n })).filter((x) => x.e.anim && x.e.anim.plantilla === 'libre' && x.e.anim.svg && !ultimasMalas.some((m) => m.n === x.n))
