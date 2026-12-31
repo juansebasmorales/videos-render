@@ -1,0 +1,26 @@
+name: Probar acento
+on:
+  push:
+    paths: ['prueba_acento.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg sox > /dev/null
+          pipx install -q uv
+          uv venv -q --python 3.11 ~/q; uv venv -q --python 3.11 ~/c
+          for v in q c; do uv pip install -q --python ~/$v/bin/python torch==2.6.0+cpu torchaudio==2.6.0+cpu --index-url https://download.pytorch.org/whl/cpu; done
+          uv pip install -q --python ~/c/bin/python "chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox@cc812d31d4a9b05452a1b906b086f5417a4cbd4a" soundfile setuptools\<81 edge-tts faster-whisper --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match
+          uv pip install -q --python ~/q/bin/python qwen-tts edge-tts soundfile librosa --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match
+      - name: Qwen
+        continue-on-error: true
+        run: ~/q/bin/python prueba_acento.py qwen 2>&1 | grep -v "it/s" | tail -25
+      - name: Medir
+        run: set -o pipefail; ~/c/bin/python prueba_acento.py chatter 2>&1 | grep -v "it/s" | tail -40
