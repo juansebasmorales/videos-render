@@ -18,12 +18,16 @@ on:
         description: Clave pública de Supabase
         required: false
         default: ''
+      clonar:
+        description: Usa una voz clonada (gratis)
+        required: false
+        default: ''
 permissions:
   contents: read
 jobs:
   armar:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       URL_FUNCION: ${{ inputs.url }}
       TRABAJO: ${{ inputs.trabajo }}
@@ -38,8 +42,29 @@ jobs:
           node-version: 22
       - name: Instalar FFmpeg
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core > /dev/null
+          # Los servidores de paquetes fallan a ratos: hasta 4 intentos antes de rendirse.
+          for i in 1 2 3 4; do
+            sudo apt-get update -qq || true
+            sudo apt-get install -y -qq ffmpeg fonts-dejavu-core > /dev/null && break
+            echo "Intento $i falló"; sleep $((i * 10))
+          done
+          ffmpeg -version | head -1
+      # Lo que tarda en bajar queda guardado entre videos (el "oído" y el modelo de la voz clonada).
+      - name: Guardado del oído
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/venv-voz
+            ~/.cache/huggingface/hub/models--Systran--faster-whisper-small
+          key: oido-1
+      - name: Guardado de la voz clonada
+        if: inputs.clonar == 'si'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface/hub/models--ResembleAI--chatterbox
+            ~/.cache/huggingface/hub/models--ResembleAI--Chatterbox-Multilingual-es-mx-latam
+          key: voz-latam-1
       - name: Armar el video
         run: node armar.mjs
       - name: Avisar al gestor si algo falló
@@ -47,4 +72,4 @@ jobs:
         run: |
           H=(-H "content-type: application/json")
           if [ -n "$CLAVE" ]; then H+=(-H "apikey: $CLAVE" -H "authorization: Bearer $CLAVE"); fi
-          curl -s -X POST "$URL_FUNCION" "${H[@]}" -d "{\"accion\":\"render_fin\",\"trabajo\":\"$TRABAJO\",\"token\":\"$TOKEN\",\"ok\":false,\"error\":\"Falló en GitHub antes de terminar. Revise la pestaña Actions del repositorio videos-render.\"}" || true
+          curl -s --retry 4 --retry-delay 5 --retry-all-errors -X POST "$URL_FUNCION" "${H[@]}" -d "{\"accion\":\"render_fin\",\"trabajo\":\"$TRABAJO\",\"token\":\"$TOKEN\",\"ok\":false,\"error\":\"Falló en GitHub antes de terminar. Revise la pestaña Actions del repositorio videos-render.\"}" || true
