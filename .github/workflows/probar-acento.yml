@@ -4,15 +4,15 @@ on:
     paths: ['prueba/**']
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   probar:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg fonts-dejavu-core > /dev/null
-      - run: set -o pipefail; node prueba/probar.mjs 2>&1 | grep -v "it/s" | tail -60
+      - run: bash prueba/dibujos.sh 2>&1 | grep -v "it/s\||=" | tail -150
+      - if: always()
+        run: |
+          git config user.name prueba; git config user.email prueba@example.com
+          git checkout -q -b prueba-img; git add -f salida; git commit -qm img; git push -qf origin prueba-img
