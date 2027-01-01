@@ -1,0 +1,40 @@
+name: Probar voces
+on:
+  push:
+    paths: ['prueba/**']
+permissions:
+  contents: read
+jobs:
+  probar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        cual: [qwen06, qwen17, vox]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg sox cmake > /dev/null
+      - run: bash prueba/voces.sh ${{ matrix.cual }} 2>&1 | grep -v "it/s\|%|" | tail -120
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: salida-${{ matrix.cual }}
+          path: salida
+  publicar:
+    needs: probar
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: salida
+          merge-multiple: true
+      - run: |
+          git config user.name prueba; git config user.email prueba@example.com
+          git checkout -q --orphan prueba-voz; git rm -rqf --cached . ; git add -f salida; git commit -qm voces; git push -qf origin prueba-voz
