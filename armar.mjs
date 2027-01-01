@@ -42,7 +42,7 @@ async function llamar(accion, extra = {}) {
     if (k < 3) await new Promise((ok) => setTimeout(ok, ESPERA_RED * (k + 1)));
   }
   if (!r) throw new Error('No hubo conexión con el gestor.');
-  if (!d.ok && !['render_voz', 'render_stock', 'render_veo', 'render_veo_estado', 'render_imagen', 'render_svg', 'render_svg_aprender'].includes(accion)) throw new Error(d.motivo || `El gestor respondió ${r.status} a ${accion}`);
+  if (!d.ok && !['render_voz', 'render_stock', 'render_veo', 'render_veo_estado', 'render_imagen', 'render_svg', 'render_svg_aprender', 'render_mirar'].includes(accion)) throw new Error(d.motivo || `El gestor respondió ${r.status} a ${accion}`);
   return d;
 }
 function correr(cmd, args, ms = 0) {
@@ -682,6 +682,17 @@ async function selloLogo(logo, nombre) {
   } catch (e) { log('No se pudo armar la tarjeta del logo; va el logo solo.', e.message); return ''; }
 }
 
+// Movimiento de cámara sobre una imagen: cada toma se mueve distinto para que nada se quede quieto ni se vea igual.
+function movimiento(mov, seg) {
+  const N = Math.max(2, Math.round(seg * FPS)), p = `min(on/${N},1)`, cx = 'iw/2-(iw/zoom/2)', cy = 'ih/2-(ih/zoom/2)';
+  const M = { acercar: [`1+0.20*${p}`, cx, cy], alejar: [`1.22-0.20*${p}`, cx, cy], izquierda: ['1.18', `(iw-iw/zoom)*(1-${p})`, cy], derecha: ['1.18', `(iw-iw/zoom)*${p}`, cy],
+    arriba: ['1.18', cx, `(ih-ih/zoom)*(1-${p})`], abajo: ['1.18', cx, `(ih-ih/zoom)*${p}`], diagonal: [`1.08+0.14*${p}`, `(iw-iw/zoom)*${p}`, `(ih-ih/zoom)*(1-${p})`],
+    golpe: [`if(lt(on,8),1.32-0.028*on,1.096+0.10*${p})`, cx, cy] };
+  const [z, x, y] = M[mov] || M.acercar;
+  // Se agranda antes de mover: así el movimiento no tiembla.
+  return `,scale=${ANCHO * 1.5}:${ALTO * 1.5}:flags=bicubic,zoompan=z='${z}':x='${x}':y='${y}':d=1:s=${ANCHO}x${ALTO}:fps=${FPS}`;
+}
+const MOVS = ['acercar', 'derecha', 'alejar', 'arriba', 'diagonal', 'izquierda', 'abajo'];
 async function toma(e, i, receta, archivos, logo, intento = 0) {
   const v = receta.voz && e.voz ? await voz(e.voz, i) : null;
   // Un poco de aire al final para la transición (la voz empieza a los 0,2 s).
@@ -721,8 +732,7 @@ async function toma(e, i, receta, archivos, logo, intento = 0) {
       const foto = /^image\//.test(c.tipo);
       if (foto) ent.push('-loop', '1', '-framerate', String(FPS), '-t', parte.toFixed(3), '-i', c.a.f);
       else ent.push('-stream_loop', '-1', '-t', parte.toFixed(3), '-i', c.a.f);
-      // Fotos: se acercan o se alejan despacio (alternando) para que no queden quietas.
-      const zoom = foto ? (j % 2 === 0 ? `,zoompan=z='min(1+0.0012*on,1.15)'` : `,zoompan=z='max(1.15-0.0012*on,1)'`) + `:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${ANCHO}x${ALTO}:fps=${FPS}` : '';
+      const zoom = foto ? movimiento(c.mov || MOVS[(i * 2 + j) % MOVS.length], parte) : '';
       // Color parejo entre tomas de distinto origen: un poco más de contraste, color y nitidez (como un filtro de Reels).
       fil.push(`[${j}:v]${AJUSTE}${zoom},fps=${FPS},${c.animada ? '' : COLOR + ','}format=yuv420p,trim=duration=${parte.toFixed(3)},setpts=PTS-STARTPTS[c${j}]`);
     });
@@ -786,7 +796,8 @@ async function cierre(receta, logo) {
 /* ---------- Unir con transiciones ----------
    Cada cambio de toma lleva una transición corta (deslizar, subir, destello, acercar) y un "whoosh" suave. Si FFmpeg
    no pudiera hacerlo, se unen con corte directo (igual queda bien). Devuelve en qué segundo empieza cada toma. */
-const TIPOS_TRANSICION = ['smoothleft', 'smoothup', 'fadewhite', 'zoomin', 'slideleft', 'circleopen'];
+const TIPOS_TRANSICION = ['smoothleft', 'zoomin', 'smoothup', 'fadewhite', 'slideleft', 'circleopen', 'slideup', 'hblur', 'smoothdown', 'diagtl', 'radial', 'smoothright'];
+const giroTransicion = Math.floor(Math.random() * TIPOS_TRANSICION.length); // cada video arranca en una distinta
 async function unir(partes) {
   const durs = [];
   for (const p of partes) durs.push((await sonda(p.f)).dur);
@@ -801,7 +812,7 @@ async function unir(partes) {
       for (let k = 1; k < partes.length; k++) {
         const off = t - TRANSICION;
         inicios.push(off);
-        const tipo = partes[k].cierre ? 'fade' : TIPOS_TRANSICION[(k - 1) % TIPOS_TRANSICION.length];
+        const tipo = partes[k].cierre ? 'fade' : TIPOS_TRANSICION[(giroTransicion + k - 1) % TIPOS_TRANSICION.length];
         fil.push(`${v}[v${k}]xfade=transition=${tipo}:duration=${TRANSICION}:offset=${off.toFixed(3)}[x${k}]`, `${a}[a${k}]acrossfade=d=${TRANSICION}:c1=tri:c2=tri[y${k}]`);
         v = `[x${k}]`; a = `[y${k}]`; t = off + durs[k];
       }
@@ -978,6 +989,43 @@ async function principal() {
     const conIndice = receta.escenas.map((e, n) => ({ e, n })).filter((x) => !x.e.archivo);
     if (conIndice.length) await dibujar(conIndice[0].e, conIndice[0].n);
     for (let i = 1; i < conIndice.length; i += 3) await Promise.all(conIndice.slice(i, i + 3).map((x) => dibujar(x.e, x.n)));
+  } else if (receta.origen === 'creativo') {
+    // Escenas nuevas: se crea cada imagen, la IA las mira todas y las flojas se hacen otra vez (queda la mejor de las dos).
+    const pend = receta.escenas.flatMap((e, n) => (e.archivo || (e.clips || []).length || !e.tomasIA || e.visual === 'stock' ? [] : e.tomasIA.map((t, k) => ({ e, n, k, t })))).map((x, id) => ({ ...x, id }));
+    let refPersona = '', sinCupo = '';
+    const crear = async (x, corregir = '') => {
+      if (sinCupo) return null;
+      const r = await llamar('render_imagen', { prompt: x.t.prompt, n: x.id, referencia: x.t.persona ? refPersona : '', ...(corregir ? { corregir } : {}) });
+      if (!r.ok) { log(`Escena ${x.n + 1}: ${r.motivo || 'sin imagen'}`); if (/dia|clave/.test(r.codigo || '')) sinCupo = r.motivo; return null; }
+      extras.push(r.ruta);
+      const chica = path.join(dir, `mirar-${x.id}${corregir ? 'b' : ''}.jpg`);
+      await ffmpeg(['-i', await bajar(r.url, `nueva-${x.id}.img`), '-vf', 'scale=288:-2', '-frames:v', '1', '-q:v', '5', chica]);
+      const b64 = fs.readFileSync(chica).toString('base64');
+      if (x.t.persona && !refPersona) refPersona = b64;
+      return { url: r.url, tipo: r.tipo, b64 };
+    };
+    const mirar = async (l) => { const r = await llamar('render_mirar', { imagenes: l.map((x) => ({ n: x.id, b64: x.b64, debia: x.t.resumen, voz: x.e.voz })) }); return r.ok ? r.notas || [] : []; };
+    log(`Creando ${pend.length} escenas nuevas (estilo ${receta.look})…`);
+    const primera = pend.find((x) => x.t.persona); if (primera) primera.img = await crear(primera);
+    const resto = pend.filter((x) => x !== primera);
+    for (let i = 0; i < resto.length; i += 3) await Promise.all(resto.slice(i, i + 3).map(async (x) => { x.img = await crear(x); }));
+    const hechas = pend.filter((x) => x.img), notas = hechas.length ? await mirar(hechas.map((x) => ({ ...x, b64: x.img.b64 }))) : [];
+    const flojas = hechas.map((x) => ({ x, m: notas.find((y) => y.n === x.id) })).filter((y) => y.m && y.m.nota < 7).sort((a, b) => a.m.nota - b.m.nota).slice(0, 5);
+    if (flojas.length) {
+      log(`La IA miró las escenas: ${flojas.length} se hacen otra vez (${flojas.map((y) => `${y.x.n + 1}: ${y.m.problema || 'floja'}`).join('; ')}).`);
+      const otras = [];
+      for (const y of flojas) { const img = await crear(y.x, y.m.problema || 'boring and unclear image'); if (img) otras.push({ ...y.x, x0: y.x, img, b64: img.b64, antes: y.m.nota }); }
+      const n2 = otras.length ? await mirar(otras) : [];
+      for (const o of otras) { const m = n2.find((y) => y.n === o.id); if (!m || m.nota >= o.antes) { o.x0.img = o.img; o.antes = m ? m.nota : 7; } }
+      // Lo que siga muy mal no sale: si la escena tiene otra toma, se queda con esa.
+      for (const y of flojas) { const o = otras.find((z) => z.x0 === y.x), nota = o ? o.antes : y.m.nota; if (nota <= 4) y.x.img = null; }
+    } else if (notas.length) log('La IA miró las escenas: todas sirven.');
+    for (const e of receta.escenas) { const l = pend.filter((x) => x.e === e && x.img); if (l.length) e.clips = l.map((x) => ({ url: x.img.url, tipo: x.img.tipo, mov: x.t.mov })); }
+    if (sinCupo) avisos.push('Escenas nuevas: ' + sinCupo + ' Las que faltaron van con videos reales o dibujos.');
+    for (const e of receta.escenas.filter((x) => !x.archivo && !(x.clips || []).length)) {
+      const r = await llamar('render_stock', { consulta: e.buscar || 'computer repair', n: receta.escenas.indexOf(e) });
+      if (r.ok) e.archivo = { url: r.url, tipo: r.tipo };
+    }
   } else if (receta.origen === 'ia') {
     // Se piden todas las escenas a la vez y se espera a que Google las termine (cada una tarda 1 a 3 minutos).
     const ops = [];
