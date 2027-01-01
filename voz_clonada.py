@@ -1,98 +1,112 @@
-# Voz clonada gratis para los videos del Gestor de Órdenes (Chatterbox Multilingual V3, español de Latinoamérica,
-# licencia MIT, de Resemble AI). Corre en el computador gratis de GitHub, sin mandar la voz a ninguna empresa.
-# Uso: python voz_clonada.py muestra.wav textos.json carpeta_salida
-#   textos.json: ["párrafo 1", "párrafo 2", …] → carpeta_salida/0.wav, 1.wav, … (24 kHz) y listo.json con los tiempos.
-# El modelo le pone a cada audio una marca de agua que no se oye (dice que es una voz hecha con IA).
-import json, os, re, sys, time
+# Voz clonada gratis para los videos del Gestor de Órdenes. Corre en el computador gratis de GitHub, sin mandar la grabación
+# a ninguna empresa. Dos estilos (la persona oye los dos y escoge):
+#   colombiana: una voz nativa de Colombia dice el texto y se le cambia el timbre por el de la persona
+#               (conversión de voz de Chatterbox, Resemble AI, licencia MIT). Lleva una marca de agua que no se oye.
+#   imitada:    imita la forma de hablar de la persona, con su propio acento (Qwen3-TTS 0.6B, licencia Apache 2.0).
+# Uso: python voz_clonada.py muestra.wav textos.json carpeta_salida colombiana|imitada
+#   textos.json: ["párrafo 1", …] → carpeta_salida/0.wav, 1.wav, … (24 kHz) y listo.json {parecido, genero}.
+import json, os, re, subprocess, sys, time
 from pathlib import Path
 
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-import torch
+import librosa
+import numpy as np
 import soundfile as sf
-from huggingface_hub import hf_hub_download
+import torch
 
-BASE, LATAM = "ResembleAI/chatterbox", "ResembleAI/Chatterbox-Multilingual-es-mx-latam"
+COLOMBIA = {"hombre": "es-CO-GonzaloNeural", "mujer": "es-CO-SalomeNeural"}
 
-def carpeta_modelo():
-    d = Path.home() / "voz-modelo"
-    d.mkdir(exist_ok=True)
-    for repo, archivo, nombre in [(BASE, "ve.pt", "ve.pt"), (BASE, "Cangjie5_TC.json", "Cangjie5_TC.json"),
-                                  (LATAM, "t3_es_mx_latam.safetensors", "t3_es_mx_latam.safetensors"),
-                                  (LATAM, "s3gen_v3.pt", "s3gen.pt"),
-                                  (LATAM, "grapheme_mtl_merged_expanded_v1.json", "grapheme_mtl_merged_expanded_v1.json")]:
-        f = hf_hub_download(repo_id=repo, filename=archivo)
-        if not (d / nombre).exists():
-            (d / nombre).symlink_to(f)
-    return d
+def genero_de(muestra):
+    # Por el tono de la grabación: así la voz de base siempre es del mismo tipo, aunque se haya marcado mal en la app.
+    y, sr = librosa.load(muestra, sr=16000)
+    f0 = librosa.yin(y, fmin=70, fmax=400, sr=sr, frame_length=1024, hop_length=256)
+    fuerza = librosa.feature.rms(y=y, frame_length=1024, hop_length=256)[0][: len(f0)]
+    tono = float(np.median(f0[: len(fuerza)][fuerza > np.percentile(fuerza, 50)]))
+    print(f"[voz] tono medio {tono:.0f} Hz", flush=True)
+    return "mujer" if tono > 165 else "hombre"
 
-def trozos(t, maximo=220):
-    # El modelo lee mejor frases cortas: se corta en los puntos y, si hace falta, en las comas.
-    out = []
-    for frase in re.split(r"(?<=[.!?…])\s+", t.strip()):
-        while len(frase) > maximo:
-            k = frase.rfind(",", 40, maximo)
-            k = k + 1 if k > 0 else frase.rfind(" ", 0, maximo)
-            if k <= 0:
-                k = maximo
-            out.append(frase[:k].strip()); frase = frase[k:].strip()
-        if not frase:
-            continue
-        if out and len(out[-1]) + len(frase) < 90:
-            out[-1] += " " + frase
-        else:
-            out.append(frase)
-    return out
+def colombiana(muestra, textos, salida, genero):
+    from huggingface_hub import hf_hub_download
+    from chatterbox.models.s3gen import S3GEN_SR, S3Gen
+    from chatterbox.models.voice_encoder import VoiceEncoder
+    s3 = S3Gen()
+    r = s3.load_state_dict(torch.load(hf_hub_download("ResembleAI/chatterbox", "s3gen_v3.pt"), map_location="cpu", weights_only=True), strict=False)
+    # El archivo no trae dos tablas fijas (se calculan solas al crear el modelo): se aceptan solo esas.
+    raras = [x for x in r.missing_keys if x not in ("tokenizer._mel_filters", "tokenizer.window")] + list(r.unexpected_keys)
+    if raras:
+        raise RuntimeError("Modelo de voz incompleto: " + ", ".join(raras[:4]))
+    s3.eval()
+    ve = VoiceEncoder()
+    ve.load_state_dict(torch.load(hf_hub_download("ResembleAI/chatterbox", "ve.pt"), map_location="cpu", weights_only=True))
+    ve.eval()
+    ref, _ = librosa.load(muestra, sr=S3GEN_SR)
+    # 10 segundos del centro: al principio casi siempre la voz está fría o hay un ruido.
+    ini = min(int(6 * S3GEN_SR), max(0, len(ref) - 10 * S3GEN_SR))
+    with torch.inference_mode():
+        timbre = s3.embed_ref(ref[ini: ini + 10 * S3GEN_SR], S3GEN_SR, device="cpu")
+        for i, texto in enumerate(textos):
+            base = salida / f"base{i}.mp3"
+            for k in range(4):
+                p = subprocess.run([sys.executable, "-m", "edge_tts", "--voice", COLOMBIA[genero], "--rate=+4%", "--text", texto, "--write-media", str(base)], capture_output=True, text=True)
+                if p.returncode == 0 and base.exists() and base.stat().st_size > 1000:
+                    break
+                time.sleep(4 * (k + 1))
+            else:
+                raise RuntimeError("La voz colombiana de base no respondió: " + p.stderr[-200:])
+            a, _ = librosa.load(str(base), sr=16000)
+            a, _ = librosa.effects.trim(a, top_db=45)
+            fichas, _ = s3.tokenizer(torch.from_numpy(a).float()[None])
+            w, _ = s3.inference(speech_tokens=fichas, ref_dict=timbre)
+            sf.write(str(salida / f"{i}.wav"), w.squeeze(0).cpu().numpy(), S3GEN_SR)
+    return ve
+
+def imitada(muestra, textos, salida):
+    from faster_whisper import WhisperModel
+    from qwen_tts import Qwen3TTSModel
+    # Necesita saber qué dice la grabación: se toma un trozo de hasta 16 s que termine en una frase completa.
+    segs = [s for s in WhisperModel("small", device="cpu", compute_type="int8").transcribe(muestra, language="es")[0]]
+    if not segs:
+        raise RuntimeError("No se entendió la grabación.")
+    k = 1 if len(segs) > 2 else 0  # la primera frase (la autorización) se salta si hay más
+    ini, fin, dicho = segs[k].start, segs[k].end, segs[k].text.strip()
+    for s in segs[k + 1:]:
+        if s.end - ini > 16:
+            break
+        fin, dicho = s.end, dicho + " " + s.text.strip()
+    y, sr = librosa.load(muestra, sr=24000)
+    ref = (y[int(max(0, ini - 0.1) * sr): int((fin + 0.15) * sr)], sr)
+    m = Qwen3TTSModel.from_pretrained("Qwen/Qwen3-TTS-12Hz-0.6B-Base", device_map="cpu", dtype=torch.float32)
+    guia = m.create_voice_clone_prompt(ref_audio=ref, ref_text=dicho)
+    for i, texto in enumerate(textos):
+        esperado, mejor = len(texto) / 14.5, None
+        for intento in range(2):
+            torch.manual_seed(7 + i * 10 + intento)
+            o, sr = m.generate_voice_clone(text=texto, language="Spanish", voice_clone_prompt=guia, max_new_tokens=int(esperado * 12.5 * 2.2) + 40)
+            seg = len(o[0]) / sr
+            falla = max(seg / esperado, esperado / max(0.1, seg))  # muy largo o muy corto = se enredó
+            if mejor is None or falla < mejor[0]:
+                mejor = (falla, o[0])
+            if falla < 1.7:
+                break
+        sf.write(str(salida / f"{i}.wav"), mejor[1], sr)
 
 def main():
-    muestra, textos, salida = sys.argv[1], json.load(open(sys.argv[2], encoding="utf8")), Path(sys.argv[3])
+    muestra, textos, salida, estilo = sys.argv[1], json.load(open(sys.argv[2], encoding="utf8")), Path(sys.argv[3]), sys.argv[4]
     salida.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(os.cpu_count() or 4)
-    t0 = time.time()
-    from chatterbox.mtl_tts import ChatterboxMultilingualTTS
-    from chatterbox.models.s3gen import S3Gen
-    import librosa
-    # El archivo V3 no trae dos tablas fijas del "oído" (se calculan solas al crear el modelo): se aceptan solo esas.
-    cargar = S3Gen.load_state_dict
-    def cargar_v3(self, estado, strict=True, **k):
-        r = cargar(self, estado, strict=False, **k)
-        raras = [x for x in r.missing_keys if x not in ("tokenizer._mel_filters", "tokenizer.window")] + list(r.unexpected_keys)
-        if raras:
-            raise RuntimeError("Modelo de voz incompleto: " + ", ".join(raras[:4]))
-        return r
-    S3Gen.load_state_dict = cargar_v3
-    m = ChatterboxMultilingualTTS.from_local(carpeta_modelo(), "cpu", t3_model="t3_es_mx_latam.safetensors")
-    m.prepare_conditionals(muestra, exaggeration=0.55)
-    # La "huella" de la voz: sirve para medir cuánto se parece cada toma a la grabación original (1 = igual).
-    def huella(w16):
-        e = torch.from_numpy(m.ve.embeds_from_wavs([w16], sample_rate=16000)).mean(0)
-        return e / e.norm()
-    original = huella(librosa.load(muestra, sr=16000)[0])
-    carga = time.time() - t0
-    print(f"[voz] modelo listo en {carga:.0f} s", flush=True)
-    info, parecidos = [], []
-    for i, texto in enumerate(textos):
-        t1, partes = time.time(), []
-        for tr in trozos(texto):
-            mejor = None
-            for intento in range(3):
-                torch.manual_seed(7 + i * 10 + intento)
-                w = m.generate(tr, language_id="es", exaggeration=0.55, cfg_weight=0.4, temperature=0.7).squeeze(0)
-                seg = w.shape[-1] / m.sr
-                # Señal de que se enredó: demasiado largo o demasiado corto para lo que dice.
-                esperado = len(tr) / 14.5
-                falla = max(seg / esperado, esperado / max(0.1, seg))
-                igual = float(huella(librosa.resample(w.numpy(), orig_sr=m.sr, target_sr=16000)) @ original)
-                nota = igual - max(0, falla - 1.6) * 0.5
-                if mejor is None or nota > mejor[0]:
-                    mejor = (nota, w, igual)
-                if falla < 1.6 and igual > 0.85:
-                    break
-            partes += [mejor[1], torch.zeros(int(m.sr * 0.18))]
-            parecidos.append(mejor[2])
-        w = torch.cat(partes[:-1])
-        sf.write(str(salida / f"{i}.wav"), w.numpy(), m.sr)
-        info.append({"i": i, "dur": round(w.shape[-1] / m.sr, 2), "tardo": round(time.time() - t1, 1)})
-        print(f"[voz] {info[-1]}", flush=True)
-    json.dump({"carga": round(carga, 1), "partes": info, "parecido": round(sum(parecidos) / max(1, len(parecidos)), 3)}, open(salida / "listo.json", "w"))
+    t0, genero, listo = time.time(), genero_de(muestra), {}
+    if estilo == "imitada":
+        imitada(muestra, textos, salida)
+    else:
+        ve = colombiana(muestra, textos, salida, genero)
+        # La "huella" de la voz: qué tanto se parece a la grabación original (1 = igual).
+        def huella(f):
+            e = ve.embeds_from_wavs([librosa.load(str(f), sr=16000)[0]], sample_rate=16000).mean(0)
+            return e / np.linalg.norm(e)
+        o = huella(muestra)
+        listo["parecido"] = round(float(np.mean([huella(salida / f"{i}.wav") @ o for i in range(len(textos))])), 3)
+    listo.update(genero=genero, tardo=round(time.time() - t0, 1))
+    json.dump(listo, open(salida / "listo.json", "w"))
+    print(f"[voz] {estilo} {listo}", flush=True)
 
 main()

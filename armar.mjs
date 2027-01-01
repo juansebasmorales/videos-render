@@ -402,42 +402,52 @@ const pcmAWav = async (audio, nombre) => {
 /* ---------- Voz clonada gratis (voz_clonada.py) ----------
    Se instala solo cuando el video la usa. La grabación se limpia (ruido grave, volumen) y se corta a lo mejor de ella. */
 const CHATTERBOX = 'cc812d31d4a9b05452a1b906b086f5417a4cbd4a'; // versión fija: si el proyecto cambia o se cierra, esta sigue igual
-async function instalarClon() {
-  const py = path.join(os.homedir(), 'venv-clon', 'bin', 'python');
-  if (fs.existsSync(py)) return py;
+async function instalarClon(estilo) {
+  const casa = path.join(os.homedir(), estilo === 'imitada' ? 'venv-imitada' : 'venv-clon'), py = path.join(casa, 'bin', 'python');
+  if (fs.existsSync(path.join(casa, 'listo'))) return py;
   const uv = ['pip', 'install', '-q', '--python', py], cpu = 'https://download.pytorch.org/whl/cpu';
   await correr('bash', ['-c', 'command -v uv || pipx install -q uv || pip install -q --break-system-packages uv'], 120000);
   const bin = [path.join(os.homedir(), '.local', 'bin', 'uv'), '/usr/local/bin/uv', '/opt/pipx_bin/uv'].find((x) => fs.existsSync(x)) || 'uv';
-  await correr(bin, ['venv', '-q', '--python', '3.11', path.join(os.homedir(), 'venv-clon')], 180000);
+  await correr(bin, ['venv', '-q', '--clear', '--python', '3.11', casa], 180000);
   await correr(bin, [...uv, 'torch==2.6.0+cpu', 'torchaudio==2.6.0+cpu', '--index-url', cpu], 400000);
-  await correr(bin, [...uv, `chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox@${CHATTERBOX}`, 'soundfile', 'setuptools<81', '--extra-index-url', cpu, '--index-strategy', 'unsafe-best-match'], 400000);
+  const paquetes = estilo === 'imitada' ? ['qwen-tts==0.1.1', 'faster-whisper', 'soundfile', 'librosa'] : [`chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox@${CHATTERBOX}`, 'soundfile', 'setuptools<81', 'edge-tts'];
+  await correr(bin, [...uv, ...paquetes, '--extra-index-url', cpu, '--index-strategy', 'unsafe-best-match'], 400000);
+  fs.writeFileSync(path.join(casa, 'listo'), '1');
   return py;
 }
-async function clonar(clon, textos) {
-  const crudo = await bajar(clon.url, 'muestra.bin'), muestra = path.join(dir, 'muestra.wav'), salida = path.join(dir, 'clon');
-  await ffmpeg(['-i', crudo, '-vn', '-af', 'highpass=f=70,afftdn=nf=-28,silenceremove=start_periods=1:start_threshold=-42dB,loudnorm=I=-18:TP=-2:LRA=9', '-ar', '24000', '-ac', '1', '-t', '60', muestra]);
+async function clonar(clon, textos, estilo) {
+  const muestra = path.join(dir, 'muestra.wav'), salida = path.join(dir, 'clon-' + estilo);
+  if (!fs.existsSync(muestra)) {
+    const crudo = await bajar(clon.url, 'muestra.bin');
+    await ffmpeg(['-i', crudo, '-vn', '-af', 'highpass=f=70,afftdn=nf=-28,silenceremove=start_periods=1:start_threshold=-42dB,loudnorm=I=-18:TP=-2:LRA=9', '-ar', '24000', '-ac', '1', '-t', '60', muestra]);
+  }
   const tj = path.join(dir, 'clon.json');
   fs.writeFileSync(tj, JSON.stringify(textos));
-  if (process.env.CLON_SIM) { // pruebas: un tono por párrafo, del largo que tendría la voz
-    if (process.env.CLON_SIM === 'falla') throw new Error('sin modelo (prueba)');
+  if (process.env.CLON_SIM) { // pruebas: un tono por párrafo, del largo que tendría la voz ("falla" o el estilo que falla)
+    if (['falla', estilo].includes(process.env.CLON_SIM)) throw new Error('sin modelo (prueba)');
     fs.mkdirSync(salida, { recursive: true });
     for (let i = 0; i < textos.length; i++) await ffmpeg(['-f', 'lavfi', '-i', `sine=f=300:d=${(textos[i].length * 0.06).toFixed(2)}`, '-ar', '24000', path.join(salida, `${i}.wav`)]);
-    fs.writeFileSync(path.join(salida, 'listo.json'), JSON.stringify({ parecido: 0.9 }));
+    fs.writeFileSync(path.join(salida, 'listo.json'), JSON.stringify({ parecido: 0.9, genero: 'hombre' }));
   } else {
-    const py = await instalarClon();
-    log(await correr(py, [path.join(import.meta.dirname, 'voz_clonada.py'), muestra, tj, salida], 1500000));
+    const py = await instalarClon(estilo);
+    log(await correr(py, [path.join(import.meta.dirname, 'voz_clonada.py'), muestra, tj, salida, estilo], 1300000));
   }
   return { archivos: textos.map((_t, i) => path.join(salida, `${i}.wav`)), ...JSON.parse(fs.readFileSync(path.join(salida, 'listo.json'), 'utf8')) };
 }
-// Prueba de una voz recién grabada: dice tres frases y las manda para oírlas en la app.
-async function probarVoz(subida) {
-  const c = await clonar(receta.vozClon, receta.pruebaVoz);
-  const f = path.join(dir, 'prueba.mp3');
-  const n = c.archivos.length;
-  await ffmpeg([...c.archivos.flatMap((x) => ['-i', x]), '-filter_complex', c.archivos.map((_x, i) => `[${i}:a]aresample=44100,apad=pad_dur=0.45[a${i}]`).join(';') + ';' + c.archivos.map((_x, i) => `[a${i}]`).join('') + `concat=n=${n}:v=0:a=1,loudnorm=I=-16:TP=-1.5[s]`, '-map', '[s]', '-c:a', 'libmp3lame', '-b:a', '160k', f]);
-  await subirArchivo(subida.url, f, 'audio/mpeg');
-  await llamar('render_fin', { ok: true, tam: fs.statSync(f).size, parecido: c.parecido });
-  log('Prueba de voz lista. Parecido:', c.parecido);
+// Prueba de una voz recién grabada: dice tres frases en cada estilo y las manda para oírlas y escoger en la app.
+async function probarVoz(subidas) {
+  const variantes = []; let genero = '', fallo = '';
+  for (const s of subidas) {
+    try {
+      const c = await clonar(receta.vozClon, receta.pruebaVoz, s.estilo), n = c.archivos.length, f = path.join(dir, `prueba-${s.estilo}.mp3`);
+      await ffmpeg([...c.archivos.flatMap((x) => ['-i', x]), '-filter_complex', c.archivos.map((_x, i) => `[${i}:a]aresample=44100,apad=pad_dur=0.45[a${i}]`).join(';') + ';' + c.archivos.map((_x, i) => `[a${i}]`).join('') + `concat=n=${n}:v=0:a=1,loudnorm=I=-16:TP=-1.5[s]`, '-map', '[s]', '-c:a', 'libmp3lame', '-b:a', '160k', f]);
+      await subirArchivo(s.url, f, 'audio/mpeg');
+      variantes.push({ estilo: s.estilo, parecido: c.parecido || 0 }); genero = genero || c.genero || '';
+    } catch (e) { fallo = e.message; log(`El estilo ${s.estilo} falló:`, e.message); }
+  }
+  if (!variantes.length) throw new Error('No se pudo copiar la voz: ' + fallo);
+  await llamar('render_fin', { ok: true, variantes, genero });
+  log('Prueba de voz lista:', JSON.stringify(variantes));
 }
 async function prepararVoces() {
   if (!receta.voz) return;
@@ -449,7 +459,7 @@ async function prepararVoces() {
   if (receta.vozClon && receta.vozClon.motor === 'gratis') {
     log(`Grabando la voz de ${receta.vozClon.nombre} (voz clonada, gratis)…`);
     try {
-      const v = await clonar(receta.vozClon, con.map((x) => x.dicho));
+      const v = await clonar(receta.vozClon, con.map((x) => x.dicho), receta.vozClon.estilo === 'imitada' ? 'imitada' : 'colombiana');
       for (let s = 0; s < con.length; s++) {
         const { dur } = await sonda(v.archivos[s]);
         const f = path.join(dir, `voz-${con[s].k}.wav`);
@@ -922,11 +932,22 @@ async function principal() {
   const tomado = await llamar('render_tomar');
   receta = tomado.receta;
   const { subida } = tomado;
-  if (receta.pruebaVoz) return await probarVoz(subida);
+  if (receta.pruebaVoz) return await probarVoz(tomado.subidas);
   await prepararLetra();
   // Videos sin grabar: las escenas sin clip se llenan con stock gratis (Pixabay o Pexels) o con video hecho por IA (Veo).
   const extras = [];
   const sinClip = receta.escenas.filter((e) => !e.archivo);
+  // Dibujo gratis de una escena. También reemplaza las escenas que fallan en el video de pago.
+  const dibujar = async (e, n, corregir = '') => {
+    log(`Dibujando la escena ${n + 1} con IA…`);
+    const r = await llamar('render_imagen', { prompt: e.prompt_img || e.prompt || e.se_ve || e.texto, n, referencia: receta.refIlustrado || '', ...(corregir ? { corregir } : {}) });
+    if (!r.ok) { if (!avisos.some((x) => x.startsWith('Dibujo con IA'))) avisos.push('Dibujo con IA: ' + (r.motivo || 'no respondió') + ' Esa escena va con dibujos animados.'); return false; }
+    e.archivo = { url: r.url, tipo: r.tipo }; e.ilustrada = r.ruta; extras.push(r.ruta);
+    if (!receta.refIlustrado) try {
+      const g = path.join(dir, 'referencia.jpg'); await ffmpeg(['-i', await bajar(r.url, 'referencia.img'), '-vf', 'scale=288:-2', '-q:v', '4', g]); receta.refIlustrado = fs.readFileSync(g).toString('base64');
+    } catch (err) { log('Sin imagen de referencia:', err.message); }
+    return true;
+  };
   if (receta.origen === 'stock') {
     // El gestor ya eligió las tomas de stock (la IA miró las miniaturas). Solo si a alguna escena no le tocó nada, se busca aquí.
     for (let i = 0; i < sinClip.length; i++) {
@@ -934,30 +955,20 @@ async function principal() {
       if (e.clips && e.clips.length) continue;
       log(`Buscando video de stock: ${e.buscar}…`);
       const r = await llamar('render_stock', { consulta: e.buscar, n: i });
-      if (r.ok) e.archivo = { url: r.url, tipo: r.tipo }; else if (!avisos.some((x) => x.startsWith('Stock'))) avisos.push('Stock: ' + (r.motivo || 'sin resultados') + ' Esa escena quedó con fondo de color.');
+      if (r.ok) e.archivo = { url: r.url, tipo: r.tipo }; else if (!avisos.some((x) => x.startsWith('Stock'))) avisos.push('Stock: ' + (r.motivo || 'sin resultados') + ' Esa escena va con dibujos animados.');
     }
   } else if (receta.origen === 'ilustrado') {
-    // Ilustrado con IA: Google dibuja cada escena. La primera sale sola y sirve de referencia (mismo personaje y estilo)
-    // para las demás, que se piden de a 3 a la vez.
-    let ref = '';
-    const dibujar = async (e, n) => {
-      log(`Dibujando la escena ${n + 1} con IA…`);
-      const r = await llamar('render_imagen', { prompt: e.prompt_img || e.se_ve || e.texto, n, referencia: ref });
-      if (r.ok) { e.archivo = { url: r.url, tipo: r.tipo }; e.ilustrada = r.ruta; extras.push(r.ruta); return r.ruta; }
-      if (!avisos.some((x) => x.startsWith('Dibujo con IA'))) avisos.push('Dibujo con IA: ' + (r.motivo || 'no respondió') + ' Esa escena quedó con fondo de color.');
-      return '';
-    };
+    // Ilustrado con IA (gratis): un dibujo por escena. El primero sirve de referencia (mismo personaje y estilo) para los demás.
     const conIndice = receta.escenas.map((e, n) => ({ e, n })).filter((x) => !x.e.archivo);
-    if (conIndice.length) ref = await dibujar(conIndice[0].e, conIndice[0].n);
+    if (conIndice.length) await dibujar(conIndice[0].e, conIndice[0].n);
     for (let i = 1; i < conIndice.length; i += 3) await Promise.all(conIndice.slice(i, i + 3).map((x) => dibujar(x.e, x.n)));
-    receta.refIlustrado = ref;
   } else if (receta.origen === 'ia') {
     // Se piden todas las escenas a la vez y se espera a que Google las termine (cada una tarda 1 a 3 minutos).
     const ops = [];
     for (const e of sinClip) {
       log(`Pidiendo escena con IA: ${(e.prompt || '').slice(0, 60)}…`);
       const r = await llamar('render_veo', { prompt: e.prompt, segundos: e.seg });
-      if (r.ok) ops.push({ e, op: r.operacion }); else if (!avisos.some((x) => x.startsWith('IA'))) avisos.push('IA: ' + (r.motivo || 'no respondió') + ' Esa escena quedó con fondo de color.');
+      if (r.ok) ops.push({ e, op: r.operacion }); else if (!avisos.some((x) => x.startsWith('IA'))) avisos.push('IA: ' + (r.motivo || 'no respondió') + ' Esa escena va con dibujos gratis.');
     }
     const hasta = Date.now() + 12 * 60e3;
     while (ops.some((o) => !o.listo) && Date.now() < hasta) {
@@ -965,10 +976,11 @@ async function principal() {
       for (const o of ops.filter((x) => !x.listo)) {
         const r = await llamar('render_veo_estado', { operacion: o.op });
         if (r.ok && r.listo) { o.listo = true; o.e.archivo = { url: r.url, tipo: r.tipo }; if (r.ruta) extras.push(r.ruta); }
-        else if (!r.ok) { o.listo = true; if (!avisos.some((x) => x.startsWith('IA'))) avisos.push('IA: ' + (r.motivo || 'falló') + ' Esa escena quedó con fondo de color.'); }
+        else if (!r.ok) { o.listo = true; if (!avisos.some((x) => x.startsWith('IA'))) avisos.push('IA: ' + (r.motivo || 'falló') + ' Esa escena va con dibujos gratis.'); }
       }
     }
-    if (ops.some((o) => !o.listo)) avisos.push('IA: alguna escena tardó demasiado y quedó con fondo de color.');
+    if (ops.some((o) => !o.listo)) avisos.push('IA: alguna escena tardó demasiado y va con dibujos gratis.');
+    for (const e of sinClip.filter((x) => !x.archivo)) if (!(await dibujar(e, receta.escenas.indexOf(e)))) break;
   }
   // Archivos: cada clip o foto una sola vez.
   const archivos = new Map();
@@ -996,6 +1008,8 @@ async function principal() {
   if ((receta.origen === 'animado' || receta.origen === 'mixto') && ANIM) receta.escenas.forEach((e, i) => {
     e.anim = ANIM.normalizarAnim(e.anim || {}, i, receta.escenas.length, e.texto);
   });
+  // Ninguna escena queda vacía: la que no consiguió imagen se hace con dibujos animados.
+  if (ANIM) receta.escenas.forEach((e, i) => { if (!e.archivo && !(e.clips || []).length && !e.anim) e.anim = ANIM.normalizarAnim({ titulo: e.texto, estilo: 'plano' }, i, receta.escenas.length, e.texto); });
   await prepararVoces();
   // Dibujos "libres" (gratis): la IA de texto dibuja en SVG lo que ninguna plantilla muestra (una fecha nueva, una metáfora…).
   const libres = ANIM ? receta.escenas.map((e, n) => ({ e, n })).filter((x) => x.e.anim && x.e.anim.plantilla === 'libre' && !x.e.anim.svg) : [];
@@ -1022,9 +1036,8 @@ async function principal() {
         const e = receta.escenas[m.n];
         log(`Volviendo a dibujar la escena ${m.n + 1}: ${m.problema}`);
         if (ilustrado) {
-          // Se pide el dibujo otra vez diciéndole a Google qué se veía mal (mismo personaje de referencia).
-          const r = await llamar('render_imagen', { prompt: e.prompt_img || e.se_ve, n: m.n, referencia: receta.refIlustrado || '', corregir: m.problema });
-          if (r.ok) { extras.push(r.ruta); e.archivo = { url: r.url, tipo: r.tipo }; archivos.set(r.url, { f: await bajar(r.url, `clip-r${m.n}.img`), audio: false }); }
+          // Se pide el dibujo otra vez diciéndole qué se veía mal (mismo personaje de referencia).
+          if (await dibujar(e, m.n, m.problema)) archivos.set(e.archivo.url, { f: await bajar(e.archivo.url, `clip-r${m.n}.img`), audio: false });
           else continue;
         } else if (e.anim && e.anim.plantilla === 'libre' && e.anim.svg && !e.libreOtraVez) {
           // Dibujo libre que salió mal: se anota el error (la IA aprende) y se pide otra vez diciéndole qué corregir.
