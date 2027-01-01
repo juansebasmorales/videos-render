@@ -238,7 +238,7 @@ async function prepararWhisper() {
   try {
     const venv = path.join(os.tmpdir(), 'venv-voz');
     if (!fs.existsSync(path.join(venv, 'bin', 'python'))) await correr('python3', ['-m', 'venv', venv]);
-    await correr(path.join(venv, 'bin', 'pip'), ['install', '-q', '--disable-pip-version-check', 'faster-whisper>=1.0,<2'], 240000);
+    await correr(path.join(venv, 'bin', 'pip'), ['install', '-q', '--disable-pip-version-check', 'faster-whisper>=1.0,<2', 'av==18.1.1'], 240000);
     pythonWhisper = path.join(venv, 'bin', 'python');
   } catch (e) { log('No se pudo instalar Whisper; los subtítulos se reparten por los silencios de la voz.', e.message); }
   return pythonWhisper;
@@ -402,6 +402,7 @@ const pcmAWav = async (audio, nombre) => {
 /* ---------- Voz clonada gratis (voz_clonada.py) ----------
    Se instala solo cuando el video la usa. La grabación se limpia (ruido grave, volumen) y se corta a lo mejor de ella. */
 const CHATTERBOX = 'cc812d31d4a9b05452a1b906b086f5417a4cbd4a'; // versión fija: si el proyecto cambia o se cierra, esta sigue igual
+// av 19 no funciona con faster-whisper 1.2.1 (quitó una opción que usa): por eso va fijada en la 18.
 async function instalarClon(estilo) {
   const casa = path.join(os.homedir(), estilo === 'imitada' ? 'venv-imitada' : 'venv-clon'), py = path.join(casa, 'bin', 'python');
   if (fs.existsSync(path.join(casa, 'listo'))) return py;
@@ -410,7 +411,7 @@ async function instalarClon(estilo) {
   const bin = [path.join(os.homedir(), '.local', 'bin', 'uv'), '/usr/local/bin/uv', '/opt/pipx_bin/uv'].find((x) => fs.existsSync(x)) || 'uv';
   await correr(bin, ['venv', '-q', '--clear', '--python', '3.11', casa], 180000);
   await correr(bin, [...uv, 'torch==2.6.0+cpu', 'torchaudio==2.6.0+cpu', '--index-url', cpu], 400000);
-  const paquetes = estilo === 'imitada' ? ['qwen-tts==0.1.1', 'faster-whisper', 'soundfile', 'librosa'] : [`chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox@${CHATTERBOX}`, 'soundfile', 'setuptools<81', 'edge-tts', 'resampy', 'rich', 'matplotlib', 'pandas', 'omegaconf', 'scipy', 'tqdm'];
+  const paquetes = estilo === 'imitada' ? ['qwen-tts==0.1.1', 'faster-whisper==1.2.1', 'av==18.1.1', 'soundfile', 'librosa'] : [`chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox@${CHATTERBOX}`, 'soundfile', 'setuptools<81', 'edge-tts', 'resampy', 'rich', 'matplotlib', 'pandas', 'omegaconf', 'scipy', 'tqdm'];
   await correr(bin, [...uv, ...paquetes, '--extra-index-url', cpu, '--index-strategy', 'unsafe-best-match'], 400000);
   // Sin sus dependencias: pide una tarjeta gráfica que aquí no hay (ver limpiar en voz_clonada.py).
   if (estilo !== 'imitada') await correr(bin, [...uv, '--no-deps', 'resemble-enhance==0.0.1'], 120000).catch((e) => log('Sin limpieza de voz:', e.message));

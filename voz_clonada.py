@@ -66,7 +66,7 @@ def imitada(muestra, textos, salida):
     from faster_whisper import WhisperModel
     from qwen_tts import Qwen3TTSModel
     # Necesita saber qué dice la grabación: se toma un trozo de hasta 16 s que termine en una frase completa.
-    segs = [s for s in WhisperModel("small", device="cpu", compute_type="int8").transcribe(muestra, language="es")[0]]
+    segs = [s for s in WhisperModel("small", device="cpu", compute_type="int8").transcribe(librosa.load(muestra, sr=16000)[0], language="es")[0]]
     if not segs:
         raise RuntimeError("No se entendió la grabación.")
     k = 1 if len(segs) > 2 else 0  # la primera frase (la autorización) se salta si hay más
