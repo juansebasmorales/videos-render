@@ -2,7 +2,7 @@ set -x
 pipx install -q uv; UV=~/.local/bin/uv; [ -x $UV ] || UV=/opt/pipx_bin/uv
 $UV venv -q --python 3.11 ~/c; P=~/c/bin/python; C=https://download.pytorch.org/whl/cpu
 $UV pip install -q --python $P torch==2.6.0+cpu torchaudio==2.6.0+cpu --index-url $C
-$UV pip install -q --python $P "chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox@cc812d31d4a9b05452a1b906b086f5417a4cbd4a" soundfile "setuptools<81" edge-tts resampy rich faster-whisper --extra-index-url $C --index-strategy unsafe-best-match
+$UV pip install -q --python $P "chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox@cc812d31d4a9b05452a1b906b086f5417a4cbd4a" soundfile "setuptools<81" edge-tts resampy rich matplotlib pandas omegaconf scipy tqdm --extra-index-url $C --index-strategy unsafe-best-match
 $UV pip install -q --no-deps --python $P resemble-enhance==0.0.1 || echo FALLO_INSTALAR
 set +x
 T='Hola, soy Pedro y autorizo a usar mi voz en los videos. Hoy te cuento por qué tu computador se calienta tanto. Casi siempre es polvo en el ventilador, o la crema térmica que ya se secó. Si lo dejas así, el equipo se pone lento, se apaga solo y se puede dañar la tarjeta madre. ¿Cada cuánto hay que limpiarlo? Yo recomiendo una vez al año. Tráelo, lo revisamos y te decimos la verdad de lo que tiene. ¡Te esperamos!'

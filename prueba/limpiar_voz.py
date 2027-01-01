@@ -10,7 +10,7 @@ for n in ("deepspeed", "deepspeed.accelerator", "deepspeed.runtime", "deepspeed.
     m.__getattr__ = lambda _n: MagicMock()
     sys.modules[n] = m
 sys.modules["deepspeed.runtime.engine"].DeepSpeedEngine = type("DeepSpeedEngine", (), {})
-for n in ("matplotlib", "matplotlib.pyplot", "pandas", "celluloid", "ptflops", "tabulate"):
+for n in ("celluloid", "ptflops", "tabulate"):
     try:
         __import__(n)
     except ImportError:
