@@ -63,6 +63,7 @@ jobs:
         with:
           path: |
             ~/.cache/huggingface/hub/models--ResembleAI--chatterbox
+            ~/.cache/huggingface/hub/models--ResembleAI--resemble-enhance
             ~/.cache/huggingface/hub/models--Qwen--Qwen3-TTS-12Hz-0.6B-Base
           key: voz-co-${{ github.run_id }}
           restore-keys: voz-co-
