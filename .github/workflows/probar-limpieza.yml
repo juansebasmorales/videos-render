@@ -1,0 +1,14 @@
+name: Probar limpieza
+on:
+  push:
+    paths: ['prueba/**']
+permissions:
+  contents: read
+jobs:
+  probar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg > /dev/null
+      - run: bash prueba/probar.sh 2>&1 | grep -v "it/s\|%|" | tail -120
