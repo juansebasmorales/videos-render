@@ -3,7 +3,9 @@
 #   colombiana: una voz nativa de Colombia dice el texto y se le cambia el timbre por el de la persona
 #               (conversión de voz de Chatterbox, Resemble AI, licencia MIT). Lleva una marca de agua que no se oye.
 #   imitada:    imita la forma de hablar de la persona, con su propio acento (Qwen3-TTS 0.6B, licencia Apache 2.0).
-# Uso: python voz_clonada.py muestra.wav textos.json carpeta_salida colombiana|imitada
+# Antes de copiarla, "limpiar" quita el ruido y el eco de la grabación del celular y le devuelve el brillo (Resemble Enhance, MIT).
+# Uso: python voz_clonada.py grabacion.wav - limpia.wav limpiar
+#      python voz_clonada.py muestra.wav textos.json carpeta_salida colombiana|imitada
 #   textos.json: ["párrafo 1", …] → carpeta_salida/0.wav, 1.wav, … (24 kHz) y listo.json {parecido, genero}.
 import json, os, re, subprocess, sys, time
 from pathlib import Path
@@ -90,7 +92,32 @@ def imitada(muestra, textos, salida):
                 break
         sf.write(str(salida / f"{i}.wav"), mejor[1], sr)
 
+def limpiar(entrada, salida):
+    # El paquete trae piezas de entrenamiento que piden "deepspeed" (solo sirve con tarjeta gráfica): aquí no se usan.
+    import types
+    from unittest.mock import MagicMock
+    for n in ("deepspeed", "deepspeed.accelerator", "deepspeed.runtime", "deepspeed.runtime.engine", "deepspeed.runtime.utils"):
+        m = types.ModuleType(n)
+        m.__getattr__ = lambda _n: MagicMock()
+        sys.modules[n] = m
+    sys.modules["deepspeed.runtime.engine"].DeepSpeedEngine = type("DeepSpeedEngine", (), {})
+    for n in ("celluloid", "ptflops", "tabulate"):
+        sys.modules.setdefault(n, MagicMock())
+    from huggingface_hub import snapshot_download
+    from resemble_enhance.enhancer.inference import enhance
+    t0 = time.time()
+    modelo = Path(snapshot_download("ResembleAI/resemble-enhance", allow_patterns=["enhancer_stage2/*"])) / "enhancer_stage2"
+    y, sr = librosa.load(entrada, sr=None, mono=True)
+    torch.manual_seed(7)
+    w, sr = enhance(torch.from_numpy(y).float(), sr, "cpu", nfe=32, solver="midpoint", lambd=0.5, tau=0.5, run_dir=modelo)
+    w = w.numpy()
+    sf.write(salida, w / max(1e-4, np.abs(w).max()) * 0.85, sr)
+    print(f"[voz] grabación limpia en {time.time() - t0:.0f} s", flush=True)
+
 def main():
+    if sys.argv[4] == "limpiar":
+        torch.set_num_threads(os.cpu_count() or 4)
+        return limpiar(sys.argv[1], sys.argv[3])
     muestra, textos, salida, estilo = sys.argv[1], json.load(open(sys.argv[2], encoding="utf8")), Path(sys.argv[3]), sys.argv[4]
     salida.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(os.cpu_count() or 4)

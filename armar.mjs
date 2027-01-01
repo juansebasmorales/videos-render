@@ -410,8 +410,10 @@ async function instalarClon(estilo) {
   const bin = [path.join(os.homedir(), '.local', 'bin', 'uv'), '/usr/local/bin/uv', '/opt/pipx_bin/uv'].find((x) => fs.existsSync(x)) || 'uv';
   await correr(bin, ['venv', '-q', '--clear', '--python', '3.11', casa], 180000);
   await correr(bin, [...uv, 'torch==2.6.0+cpu', 'torchaudio==2.6.0+cpu', '--index-url', cpu], 400000);
-  const paquetes = estilo === 'imitada' ? ['qwen-tts==0.1.1', 'faster-whisper', 'soundfile', 'librosa'] : [`chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox@${CHATTERBOX}`, 'soundfile', 'setuptools<81', 'edge-tts'];
+  const paquetes = estilo === 'imitada' ? ['qwen-tts==0.1.1', 'faster-whisper', 'soundfile', 'librosa'] : [`chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox@${CHATTERBOX}`, 'soundfile', 'setuptools<81', 'edge-tts', 'resampy', 'rich', 'matplotlib', 'pandas', 'omegaconf', 'scipy', 'tqdm'];
   await correr(bin, [...uv, ...paquetes, '--extra-index-url', cpu, '--index-strategy', 'unsafe-best-match'], 400000);
+  // Sin sus dependencias: pide una tarjeta gráfica que aquí no hay (ver limpiar en voz_clonada.py).
+  if (estilo !== 'imitada') await correr(bin, [...uv, '--no-deps', 'resemble-enhance==0.0.1'], 120000).catch((e) => log('Sin limpieza de voz:', e.message));
   fs.writeFileSync(path.join(casa, 'listo'), '1');
   return py;
 }
@@ -419,7 +421,8 @@ async function clonar(clon, textos, estilo) {
   const muestra = path.join(dir, 'muestra.wav'), salida = path.join(dir, 'clon-' + estilo);
   if (!fs.existsSync(muestra)) {
     const crudo = await bajar(clon.url, 'muestra.bin');
-    await ffmpeg(['-i', crudo, '-vn', '-af', 'highpass=f=70,afftdn=nf=-28,silenceremove=start_periods=1:start_threshold=-42dB,loudnorm=I=-18:TP=-2:LRA=9', '-ar', '24000', '-ac', '1', '-t', '60', muestra]);
+    // La grabación limpia ya viene sin ruido: no se le pasa otro filtro.
+    await ffmpeg(['-i', crudo, '-vn', '-af', (clon.limpia ? '' : 'highpass=f=70,afftdn=nf=-28,') + 'silenceremove=start_periods=1:start_threshold=-42dB,loudnorm=I=-18:TP=-2:LRA=9', '-ar', '24000', '-ac', '1', '-t', '60', muestra]);
   }
   const tj = path.join(dir, 'clon.json');
   fs.writeFileSync(tj, JSON.stringify(textos));
@@ -434,10 +437,22 @@ async function clonar(clon, textos, estilo) {
   }
   return { archivos: textos.map((_t, i) => path.join(salida, `${i}.wav`)), ...JSON.parse(fs.readFileSync(path.join(salida, 'listo.json'), 'utf8')) };
 }
+// La IA limpia la grabación (ruido, eco y sonido apagado del celular) antes de copiarla. Si falla, se usa la original.
+async function limpiarMuestra(clon, subida) {
+  const crudo = await bajar(clon.url, 'grabacion.bin'), antes = path.join(dir, 'antes.wav'), limpia = path.join(dir, 'limpia.wav'), mp3 = path.join(dir, 'limpia.mp3');
+  await ffmpeg(['-i', crudo, '-vn', '-af', 'highpass=f=60,silenceremove=start_periods=1:start_threshold=-50dB,loudnorm=I=-20:TP=-3:LRA=11', '-ar', '44100', '-ac', '1', '-t', '95', antes]);
+  if (process.env.CLON_SIM) { if (process.env.CLON_SIM === 'limpia') throw new Error('sin limpieza (prueba)'); fs.copyFileSync(antes, limpia); }
+  else log(await correr(await instalarClon('colombiana'), [path.join(import.meta.dirname, 'voz_clonada.py'), antes, '-', limpia, 'limpiar'], 900000));
+  await ffmpeg(['-i', limpia, '-af', 'loudnorm=I=-18:TP=-2:LRA=9', '-ar', '44100', '-c:a', 'libmp3lame', '-b:a', '192k', mp3]);
+  await ffmpeg(['-i', mp3, '-ar', '24000', '-ac', '1', '-t', '60', path.join(dir, 'muestra.wav')]);
+  await subirArchivo(subida.url, mp3, 'audio/mpeg');
+}
 // Prueba de una voz recién grabada: dice tres frases en cada estilo y las manda para oírlas y escoger en la app.
 async function probarVoz(subidas) {
   const variantes = []; let genero = '', fallo = '';
-  for (const s of subidas) {
+  const sl = subidas.find((s) => s.estilo === 'limpia');
+  if (sl) try { await limpiarMuestra(receta.vozClon, sl); variantes.push({ estilo: 'limpia' }); } catch (e) { log('No se pudo limpiar la grabación; se usa la original:', e.message); }
+  for (const s of subidas.filter((x) => x.estilo !== 'limpia')) {
     try {
       const c = await clonar(receta.vozClon, receta.pruebaVoz, s.estilo), n = c.archivos.length, f = path.join(dir, `prueba-${s.estilo}.mp3`);
       await ffmpeg([...c.archivos.flatMap((x) => ['-i', x]), '-filter_complex', c.archivos.map((_x, i) => `[${i}:a]aresample=44100,apad=pad_dur=0.45[a${i}]`).join(';') + ';' + c.archivos.map((_x, i) => `[a${i}]`).join('') + `concat=n=${n}:v=0:a=1,loudnorm=I=-16:TP=-1.5[s]`, '-map', '[s]', '-c:a', 'libmp3lame', '-b:a', '160k', f]);
@@ -445,7 +460,7 @@ async function probarVoz(subidas) {
       variantes.push({ estilo: s.estilo, parecido: c.parecido || 0 }); genero = genero || c.genero || '';
     } catch (e) { fallo = e.message; log(`El estilo ${s.estilo} falló:`, e.message); }
   }
-  if (!variantes.length) throw new Error('No se pudo copiar la voz: ' + fallo);
+  if (!variantes.some((v) => v.estilo !== 'limpia')) throw new Error('No se pudo copiar la voz: ' + fallo);
   await llamar('render_fin', { ok: true, variantes, genero });
   log('Prueba de voz lista:', JSON.stringify(variantes));
 }
