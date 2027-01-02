@@ -60,6 +60,20 @@ async function sonda(f) {
   const j = JSON.parse(await correr('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', f]));
   return { dur: Number((j.format || {}).duration) || 0, audio: (j.streams || []).some((s) => s.codec_type === 'audio') };
 }
+// Si la IA dejó franjas negras arriba y abajo, se recorta la parte útil y se llena el cuadro (máximo 1,6 veces más cerca).
+async function sinFranjas(f) {
+  const W = 72, H = 128, crudo = f + '.gris';
+  await ffmpeg(['-i', f, '-vf', `scale=${W}:${H}:flags=area,format=gray`, '-frames:v', '1', '-f', 'rawvideo', crudo]);
+  const g = fs.readFileSync(crudo), negra = (y) => { let n = 0; for (let x = 0; x < W; x++) if (g[y * W + x] > 20) n++; return n <= 2; };
+  let a = 0, b = H - 1;
+  while (a < H && negra(a)) a++;
+  while (b > a && negra(b)) b--;
+  const arriba = a / H, abajo = (H - 1 - b) / H, alto = 1 - arriba - abajo;
+  if (arriba < 0.05 || abajo < 0.05 || alto < 0.55) return f;
+  const k = Math.max(alto - 0.02, 0.625), y = Math.min(Math.max(arriba + alto / 2 - k / 2, 0), 1 - k), s = f + '.llena.jpg';
+  await ffmpeg(['-i', f, '-vf', `crop=iw*${k.toFixed(3)}:ih*${k.toFixed(3)}:(iw-ow)/2:ih*${y.toFixed(3)},scale=1080:1920:flags=lanczos`, '-frames:v', '1', '-q:v', '2', s]);
+  return s;
+}
 async function bajar(url, nombre) {
   let ultimo = '';
   for (let k = 0; k < 3; k++) {
@@ -403,7 +417,19 @@ const pcmAWav = async (audio, nombre) => {
    Se instala solo cuando el video la usa. La grabación se limpia (ruido grave, volumen) y se corta a lo mejor de ella. */
 const CHATTERBOX = 'cc812d31d4a9b05452a1b906b086f5417a4cbd4a'; // versión fija: si el proyecto cambia o se cierra, esta sigue igual
 // av 19 no funciona con faster-whisper 1.2.1 (quitó una opción que usa): por eso va fijada en la 18.
+// Voz "natural": programa VoxCPM2 (se compila aquí) y sus dos archivos, con versión fija y huella revisada. Queda guardado entre videos.
+const VOX = { programa: '2bdc182e2d1525e64791101ddbd61e7c84d14b11', modelo: '169f64d8b98bbaab1761e4ca3a83e6af653456cc', archivos: [['VoxCPM2-BaseLM-Q8_0.gguf', '0113177abd11303503bf0b705e1613ec5f0a8508cc74a7dfd0f99312b962a962'], ['VoxCPM2-Acoustic-F16.gguf', '5bde898488ad635ff55d24da53543768fa33d5e5cdc538ce190e5ef831038e85']] };
+async function instalarVox() {
+  const casa = path.join(os.homedir(), '.cache', 'vox'), fin = path.join(casa, 'listo-' + VOX.programa.slice(0, 8));
+  if (fs.existsSync(fin)) return;
+  fs.mkdirSync(casa, { recursive: true });
+  await correr('bash', ['-c', `set -e; command -v cmake > /dev/null || sudo apt-get install -y -qq cmake; rm -rf /tmp/vox; git init -q /tmp/vox; cd /tmp/vox; git fetch -q --depth 1 https://github.com/tc-mb/llama.cpp-omni.git ${VOX.programa}; git checkout -q FETCH_HEAD
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON > /tmp/vox-cmake.log 2>&1; cmake --build build --target voxcpm2-cli -j$(nproc) > /tmp/vox-make.log 2>&1; cp build/bin/voxcpm2-cli "${casa}/"`], 1200000);
+  for (const [n, huella] of VOX.archivos) await correr('bash', ['-c', `set -e; curl -sfL --retry 4 -o "${casa}/${n}" https://huggingface.co/DennisHuang648/VoxCPM2-GGUF/resolve/${VOX.modelo}/${n}; echo "${huella}  ${casa}/${n}" | sha256sum -c --quiet`], 900000);
+  fs.writeFileSync(fin, '1');
+}
 async function instalarClon(estilo) {
+  if (estilo === 'natural') { await instalarVox(); estilo = 'imitada'; } // usa el mismo "oído" que la imitada
   const casa = path.join(os.homedir(), estilo === 'imitada' ? 'venv-imitada' : 'venv-clon'), py = path.join(casa, 'bin', 'python');
   if (fs.existsSync(path.join(casa, 'listo'))) return py;
   const uv = ['pip', 'install', '-q', '--python', py], cpu = 'https://download.pytorch.org/whl/cpu';
@@ -475,7 +501,7 @@ async function prepararVoces() {
   if (receta.vozClon && receta.vozClon.motor === 'gratis') {
     log(`Grabando la voz de ${receta.vozClon.nombre} (voz clonada, gratis)…`);
     try {
-      const v = await clonar(receta.vozClon, con.map((x) => x.dicho), receta.vozClon.estilo === 'imitada' ? 'imitada' : 'colombiana');
+      const v = await clonar(receta.vozClon, con.map((x) => x.dicho), ['imitada', 'natural'].includes(receta.vozClon.estilo) ? receta.vozClon.estilo : 'colombiana');
       for (let s = 0; s < con.length; s++) {
         const { dur } = await sonda(v.archivos[s]);
         const f = path.join(dir, `voz-${con[s].k}.wav`);
@@ -690,7 +716,7 @@ function movimiento(mov, seg) {
     golpe: [`if(lt(on,8),1.32-0.028*on,1.096+0.10*${p})`, cx, cy] };
   const [z, x, y] = M[mov] || M.acercar;
   // Se agranda antes de mover: así el movimiento no tiembla.
-  return `,scale=${ANCHO * 1.5}:${ALTO * 1.5}:flags=bicubic,zoompan=z='${z}':x='${x}':y='${y}':d=1:s=${ANCHO}x${ALTO}:fps=${FPS}`;
+  return `,scale=${ANCHO * 1.5}:${ALTO * 1.5}:flags=bicubic,zoompan=z='${z}':x='${x}':y='${y}':d=1:s=${ANCHO}x${ALTO}:fps=${FPS},eq=saturation=0.92,noise=alls=6:allf=t`;
 }
 const MOVS = ['acercar', 'derecha', 'alejar', 'arriba', 'diagonal', 'izquierda', 'abajo'];
 async function toma(e, i, receta, archivos, logo, intento = 0) {
@@ -992,23 +1018,21 @@ async function principal() {
   } else if (receta.origen === 'creativo') {
     // Escenas nuevas: se crea cada imagen, la IA las mira todas y las flojas se hacen otra vez (queda la mejor de las dos).
     const pend = receta.escenas.flatMap((e, n) => (e.archivo || (e.clips || []).length || !e.tomasIA || e.visual === 'stock' ? [] : e.tomasIA.map((t, k) => ({ e, n, k, t })))).map((x, id) => ({ ...x, id }));
-    let refPersona = '', sinCupo = '';
+    let sinCupo = '';
     const crear = async (x, corregir = '') => {
       if (sinCupo) return null;
-      const r = await llamar('render_imagen', { prompt: x.t.prompt, n: x.id, referencia: x.t.persona ? refPersona : '', ...(corregir ? { corregir } : {}) });
+      const r = await llamar('render_imagen', { prompt: x.t.prompt, n: x.id, ...(corregir ? { corregir } : {}) });
       if (!r.ok) { log(`Escena ${x.n + 1}: ${r.motivo || 'sin imagen'}`); if (/dia|clave/.test(r.codigo || '')) sinCupo = r.motivo; return null; }
       extras.push(r.ruta);
       const chica = path.join(dir, `mirar-${x.id}${corregir ? 'b' : ''}.jpg`);
       await ffmpeg(['-i', await bajar(r.url, `nueva-${x.id}.img`), '-vf', 'scale=288:-2', '-frames:v', '1', '-q:v', '5', chica]);
       const b64 = fs.readFileSync(chica).toString('base64');
-      if (x.t.persona && !refPersona) refPersona = b64;
       return { url: r.url, tipo: r.tipo, b64 };
     };
     const mirar = async (l) => { const r = await llamar('render_mirar', { imagenes: l.map((x) => ({ n: x.id, b64: x.b64, debia: x.t.resumen, voz: x.e.voz })) }); return r.ok ? r.notas || [] : []; };
     log(`Creando ${pend.length} escenas nuevas (estilo ${receta.look})…`);
-    const primera = pend.find((x) => x.t.persona); if (primera) primera.img = await crear(primera);
-    const resto = pend.filter((x) => x !== primera);
-    for (let i = 0; i < resto.length; i += 3) await Promise.all(resto.slice(i, i + 3).map(async (x) => { x.img = await crear(x); }));
+    // Sin imagen de referencia: con ella el modelo copiaba también la pose y los objetos, y las escenas salían iguales.
+    for (let i = 0; i < pend.length; i += 3) await Promise.all(pend.slice(i, i + 3).map(async (x) => { x.img = await crear(x); }));
     const hechas = pend.filter((x) => x.img), notas = hechas.length ? await mirar(hechas.map((x) => ({ ...x, b64: x.img.b64 }))) : [];
     const flojas = hechas.map((x) => ({ x, m: notas.find((y) => y.n === x.id) })).filter((y) => y.m && y.m.nota < 7).sort((a, b) => a.m.nota - b.m.nota).slice(0, 5);
     if (flojas.length) {
@@ -1053,7 +1077,8 @@ async function principal() {
     for (const c of (e.clips && e.clips.length ? e.clips : e.archivo ? [e.archivo] : [])) {
       if (archivos.has(c.url)) continue;
       try {
-        const f = await bajar(c.url, `clip${k++}${/^image\//.test(c.tipo) ? '.img' : '.vid'}`);
+        let f = await bajar(c.url, `clip${k++}${/^image\//.test(c.tipo) ? '.img' : '.vid'}`);
+        if (receta.origen === 'creativo' && /^image\//.test(c.tipo)) f = await sinFranjas(f).catch(() => f);
         archivos.set(c.url, { f, ...(/^image\//.test(c.tipo) ? { audio: false } : await sonda(f)) });
       } catch (err) {
         // Un clip de stock que no se pudo bajar no tumba el video: esa toma usa los demás.

@@ -2,10 +2,11 @@
 # a ninguna empresa. Dos estilos (la persona oye los dos y escoge):
 #   colombiana: una voz nativa de Colombia dice el texto y se le cambia el timbre por el de la persona
 #               (conversión de voz de Chatterbox, Resemble AI, licencia MIT). Lleva una marca de agua que no se oye.
+#   natural:    copia la voz y la forma de hablar con más brillo (VoxCPM2, Apache 2.0, con llama.cpp-omni).
 #   imitada:    imita la forma de hablar de la persona, con su propio acento (Qwen3-TTS 0.6B, licencia Apache 2.0).
 # Antes de copiarla, "limpiar" quita el ruido y el eco de la grabación del celular y le devuelve el brillo (Resemble Enhance, MIT).
 # Uso: python voz_clonada.py grabacion.wav - limpia.wav limpiar
-#      python voz_clonada.py muestra.wav textos.json carpeta_salida colombiana|imitada
+#      python voz_clonada.py muestra.wav textos.json carpeta_salida colombiana|imitada|natural
 #   textos.json: ["párrafo 1", …] → carpeta_salida/0.wav, 1.wav, … (24 kHz) y listo.json {parecido, genero}.
 import json, os, re, subprocess, sys, time
 from pathlib import Path
@@ -62,9 +63,8 @@ def colombiana(muestra, textos, salida, genero):
             sf.write(str(salida / f"{i}.wav"), w.squeeze(0).cpu().numpy(), S3GEN_SR)
     return ve
 
-def imitada(muestra, textos, salida):
+def trozo_de(muestra):
     from faster_whisper import WhisperModel
-    from qwen_tts import Qwen3TTSModel
     # Necesita saber qué dice la grabación: se toma un trozo de hasta 16 s que termine en una frase completa.
     segs = [s for s in WhisperModel("small", device="cpu", compute_type="int8").transcribe(librosa.load(muestra, sr=16000)[0], language="es")[0]]
     if not segs:
@@ -76,7 +76,36 @@ def imitada(muestra, textos, salida):
             break
         fin, dicho = s.end, dicho + " " + s.text.strip()
     y, sr = librosa.load(muestra, sr=24000)
-    ref = (y[int(max(0, ini - 0.1) * sr): int((fin + 0.15) * sr)], sr)
+    return (y[int(max(0, ini - 0.1) * sr): int((fin + 0.15) * sr)], sr), dicho
+
+def natural(muestra, textos, salida):
+    casa = Path.home() / ".cache" / "vox"
+    ref, dicho = trozo_de(muestra)
+    guia = salida / "guia.wav"
+    sf.write(str(guia), ref[0], ref[1])
+    for i, texto in enumerate(textos):
+        esperado, mejor = len(texto) / 14.5, None
+        for intento in range(3):
+            f = salida / f"toma{i}-{intento}.wav"
+            p = subprocess.run([str(casa / "voxcpm2-cli"), "-t", texto, "--prompt-wav", str(guia), "--prompt-text", dicho, "--seed", str(7 + i * 10 + intento), "-o", str(f),
+                                str(casa / "VoxCPM2-BaseLM-Q8_0.gguf"), str(casa / "VoxCPM2-Acoustic-F16.gguf")], capture_output=True, text=True, timeout=600)
+            if p.returncode or not f.exists():
+                continue
+            y, sr = librosa.load(str(f), sr=None)
+            y, _ = librosa.effects.trim(y, top_db=45)
+            seg = len(y) / sr
+            falla = max(seg / esperado, esperado / max(0.1, seg))
+            if mejor is None or falla < mejor[0]:
+                mejor = (falla, y, sr)
+            if falla < 1.6:
+                break
+        if mejor is None:
+            raise RuntimeError("La voz natural no salió.")
+        sf.write(str(salida / f"{i}.wav"), mejor[1], mejor[2])
+
+def imitada(muestra, textos, salida):
+    from qwen_tts import Qwen3TTSModel
+    ref, dicho = trozo_de(muestra)
     m = Qwen3TTSModel.from_pretrained("Qwen/Qwen3-TTS-12Hz-0.6B-Base", device_map="cpu", dtype=torch.float32)
     guia = m.create_voice_clone_prompt(ref_audio=ref, ref_text=dicho)
     for i, texto in enumerate(textos):
@@ -122,8 +151,8 @@ def main():
     salida.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(os.cpu_count() or 4)
     t0, genero, listo = time.time(), genero_de(muestra), {}
-    if estilo == "imitada":
-        imitada(muestra, textos, salida)
+    if estilo in ("imitada", "natural"):
+        (imitada if estilo == "imitada" else natural)(muestra, textos, salida)
     else:
         ve = colombiana(muestra, textos, salida, genero)
         # La "huella" de la voz: qué tanto se parece a la grabación original (1 = igual).
